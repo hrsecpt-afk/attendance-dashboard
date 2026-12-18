@@ -29,12 +29,39 @@ export const writeRosterToCloud = async (serialized) => {
   return setAppState('employees_data', serialized);
 };
 
-// What to do with the result of reading the cloud roster:
-//   'cloud' - use it
-//   'seed'  - the cloud has none at all, so building one from scan data is fine
-//   'keep'  - the read failed: leave the screen as it is, write nothing, and
-//             let the next refresh try again
+// Why a roster edit cannot go ahead right now, or '' if it can. Callers check
+// this before changing anything, so an edit is either saved or visibly refused -
+// never applied on screen and then lost because the cloud write was refused.
+// `needsUsers`: the edit hands out a new employee id, which must wait for the
+// full account list (an id a login still points at is not free).
+export const rosterEditBlockedReason = ({ needsUsers = false, usersLoaded = true } = {}) => {
+  if (!confirmed) {
+    return 'ยังโหลดรายชื่อบุคลากรจากระบบคลาวด์ไม่สำเร็จ จึงยังแก้ไขบุคลากรไม่ได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วรีเฟรชหน้า';
+  }
+  if (needsUsers && !usersLoaded) {
+    return 'ยังโหลดรายชื่อบัญชีผู้ใช้ไม่เสร็จ กรุณารอสักครู่แล้วลองเพิ่มบุคลากรอีกครั้ง';
+  }
+  return '';
+};
+
+// What to do with the result of reading the cloud roster, as { source, rows }:
+//   'cloud'   - use `rows`
+//   'seed'    - the cloud has no roster, or an empty list (the app never saves
+//               one), so building one from scan data is fine
+//   'keep'    - the read failed: leave the screen as it is, write nothing, and
+//               let the next refresh try again
+//   'corrupt' - the cloud holds something that is not a roster: never write
+//               over it; an admin has to look at it
 export const decideRosterLoad = ({ ok, value }) => {
-  if (!ok) return 'keep';
-  return value ? 'cloud' : 'seed';
+  if (!ok) return { source: 'keep', rows: null };
+  if (!value) return { source: 'seed', rows: null };
+  let rows;
+  try {
+    rows = JSON.parse(value);
+  } catch {
+    return { source: 'corrupt', rows: null };
+  }
+  if (!Array.isArray(rows)) return { source: 'corrupt', rows: null };
+  if (rows.length === 0) return { source: 'seed', rows: null };
+  return { source: 'cloud', rows };
 };

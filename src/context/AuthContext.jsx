@@ -232,6 +232,8 @@ const AuthContext = createContext(null);
 export const AuthProvider = ({ children }) => {
   const [currentUser, setCurrentUser] = useState(null);
   const [users, setUsers] = useState(loadUsers);
+  // True once the account list has come from Supabase (see fetchUsers below).
+  const [usersLoaded, setUsersLoaded] = useState(false);
   const [authError, setAuthError] = useState('');
 
   // Restore session on reload from cache instantly
@@ -251,11 +253,18 @@ export const AuthProvider = ({ children }) => {
   useEffect(() => {
     const fetchUsers = async () => {
       const cfg = getSupabaseConfig();
-      if (!cfg.url || !cfg.key) return;
+      if (!cfg.url || !cfg.key) {
+        setUsersLoaded(true); // nothing remote to wait for
+        return;
+      }
 
       try {
         const res = await fetchAllUsers(cfg);
         if (res.ok) {
+          // From here `users` is the full account list, not this browser's
+          // possibly empty cache - which is what decisions about which employee
+          // ids are still taken have to be made from.
+          setUsersLoaded(true);
           const data = await res.json();
           if (data && data.length > 0) {
             const mapped = mapUsers(data);
@@ -402,7 +411,7 @@ export const AuthProvider = ({ children }) => {
   };
 
   return (
-    <AuthContext.Provider value={{ currentUser, users, authError, login, logout, updateUsers, updateProfile }}>
+    <AuthContext.Provider value={{ currentUser, users, usersLoaded, authError, login, logout, updateUsers, updateProfile }}>
       {children}
     </AuthContext.Provider>
   );

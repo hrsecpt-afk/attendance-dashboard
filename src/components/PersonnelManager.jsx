@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { getMainSupabaseConfig } from '../config/supabaseConfig.js';
-import { writeRosterToCloud } from '../utils/rosterGuard.js';
-import { serializeEmployeesForCloud } from '../utils/leaveDataHelpers.js';
+import { writeRosterToCloud, rosterEditBlockedReason } from '../utils/rosterGuard.js';
+import { serializeEmployeesForCloud, safeAlert } from '../utils/leaveDataHelpers.js';
 import { nextEmployeeId } from '../utils/employeeIds.js';
 import { useAuth } from '../context/AuthContext.jsx';
 
@@ -237,7 +237,7 @@ const EmployeeFormModal = ({ mode, employee, onSave, onClose }) => {
 // Main PersonnelManager Component
 // ────────────────────────────────────────────────────────
 const PersonnelManager = ({ employeesData, setEmployeesData }) => {
-  const { users } = useAuth();
+  const { users, usersLoaded } = useAuth();
   const [searchQuery, setSearchQuery] = useState('');
   const [filterPosition, setFilterPosition] = useState('');
   const [filterLocation, setFilterLocation] = useState('');
@@ -256,6 +256,11 @@ const PersonnelManager = ({ employeesData, setEmployeesData }) => {
     const config = getSupabaseConfig();
     if (!config || !config.url || !config.key) {
       alert("❌ ไม่พบข้อมูลการเชื่อมต่อ Supabase หรือยังไม่ได้เชื่อมต่อ!");
+      return;
+    }
+    const blockedReason = rosterEditBlockedReason();
+    if (blockedReason) {
+      safeAlert(`⚠️ ${blockedReason}`);
       return;
     }
 
@@ -343,6 +348,11 @@ const PersonnelManager = ({ employeesData, setEmployeesData }) => {
 
   // ── ADD Employee ──────────────────────────────────────
   const handleAdd = async (data) => {
+    const blockedReason = rosterEditBlockedReason({ needsUsers: true, usersLoaded });
+    if (blockedReason) {
+      safeAlert(`⚠️ ${blockedReason}`);
+      return;
+    }
     // Not just roster max + 1: an id a login still points at must stay unused.
     const newId = nextEmployeeId(employeesData, users);
     const newEmp = {
@@ -399,6 +409,11 @@ const PersonnelManager = ({ employeesData, setEmployeesData }) => {
 
   // ── EDIT Employee ─────────────────────────────────────
   const handleEdit = async (data) => {
+    const blockedReason = rosterEditBlockedReason();
+    if (blockedReason) {
+      safeAlert(`⚠️ ${blockedReason}`);
+      return;
+    }
     const nextEmployees = employeesData.map(e => e.id === editTarget.id
       ? { ...e, name: data.name, position: data.position, location: data.location, phone: data.phone, email: data.email }
       : e
@@ -432,6 +447,11 @@ const PersonnelManager = ({ employeesData, setEmployeesData }) => {
 
   // ── DELETE Employee ───────────────────────────────────
   const handleDelete = async (empId) => {
+    const blockedReason = rosterEditBlockedReason();
+    if (blockedReason) {
+      safeAlert(`⚠️ ${blockedReason}`);
+      return;
+    }
     const emp = employeesData.find(e => e.id === empId);
     if (!emp) return;
 

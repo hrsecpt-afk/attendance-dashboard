@@ -27,10 +27,37 @@ test('writes once the roster is known to come from the cloud', async () => {
 });
 
 test('a failed read means keep what is on screen, never rebuild from scan data', () => {
-  assert.equal(guard.decideRosterLoad({ ok: false, value: null }), 'keep');
+  assert.equal(guard.decideRosterLoad({ ok: false, value: null }).source, 'keep');
 });
 
-test('only a cloud that really has no roster may be seeded from scan data', () => {
-  assert.equal(guard.decideRosterLoad({ ok: true, value: null }), 'seed');
-  assert.equal(guard.decideRosterLoad({ ok: true, value: '[]' }), 'cloud');
+test('a cloud with no roster, or an empty one, may be seeded from scan data', () => {
+  assert.equal(guard.decideRosterLoad({ ok: true, value: null }).source, 'seed');
+  // An empty list is never a real roster (the app never saves one), so
+  // treating it as "use it" would leave the page stuck with nothing to confirm.
+  assert.equal(guard.decideRosterLoad({ ok: true, value: '[]' }).source, 'seed');
+});
+
+test('a roster is used as read, parsed once', () => {
+  const res = guard.decideRosterLoad({ ok: true, value: '[{"id":124}]' });
+  assert.equal(res.source, 'cloud');
+  assert.deepEqual(res.rows, [{ id: 124 }]);
+});
+
+test('an unreadable roster is reported, not rebuilt over', () => {
+  assert.equal(guard.decideRosterLoad({ ok: true, value: '[{"id":12' }).source, 'corrupt');
+  assert.equal(guard.decideRosterLoad({ ok: true, value: '{"id":1}' }).source, 'corrupt');
+});
+
+// Edits made before the roster loaded used to look saved and then vanish, so
+// every edit action asks first and tells the admin why it cannot go ahead.
+test('roster edits are refused, with a reason, until the roster has loaded', () => {
+  assert.match(guard.rosterEditBlockedReason(), /รายชื่อบุคลากร/);
+  guard.markRosterConfirmed();
+  assert.equal(guard.rosterEditBlockedReason(), '');
+});
+
+test('adding someone also waits for the account list, which decides free ids', () => {
+  guard.markRosterConfirmed();
+  assert.match(guard.rosterEditBlockedReason({ needsUsers: true, usersLoaded: false }), /บัญชีผู้ใช้/);
+  assert.equal(guard.rosterEditBlockedReason({ needsUsers: true, usersLoaded: true }), '');
 });
