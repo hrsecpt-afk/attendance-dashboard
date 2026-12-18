@@ -1,7 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth, ROLE_LABELS, ROLE_COLORS, makeUniqueUsername } from '../context/AuthContext';
 import { pushSettingsToCloud } from '../utils/cloudSettings.js';
-import { cleanNameForMatch } from '../utils/leaveDataHelpers.js';
+import { cleanNameForMatch, safeAlert, safeConfirm } from '../utils/leaveDataHelpers.js';
+import { planAccountRelinks } from '../utils/accountLinks.js';
+import { rosterEditBlockedReason } from '../utils/rosterGuard.js';
 
 const COLLAPSE_STORAGE_KEY = 'user_management_collapsed';
 
@@ -12,7 +14,7 @@ const ROLE_OPTIONS = [
 ];
 
 const UserManagement = ({ employeesData = [] }) => {
-  const { users, updateUsers } = useAuth();
+  const { users, usersLoaded, updateUsers } = useAuth();
 
   const [showForm, setShowForm] = useState(false);
   const [editId, setEditId] = useState(null);
@@ -163,6 +165,54 @@ const UserManagement = ({ employeesData = [] }) => {
     updateUsers(users.filter(u => u.id !== userId));
   };
 
+  // Accounts that point at the wrong employee and can be moved by name alone.
+  const relinkPlan = useMemo(() => planAccountRelinks(users, employeesData), [users, employeesData]);
+
+  const handleAutoRelink = async () => {
+    // Relinking by name is only safe against the real roster and the full
+    // account list, not a stand-in or this browser's cache.
+    const blockedReason = rosterEditBlockedReason({ needsUsers: true, usersLoaded });
+    if (blockedReason) {
+      safeAlert(`⚠️ ${blockedReason}`);
+      return;
+    }
+
+    const { relinks, unresolved } = planAccountRelinks(users, employeesData);
+    const unresolvedText = unresolved.length > 0
+      ? `\n\nแก้อัตโนมัติไม่ได้ ${unresolved.length} บัญชี (กด "แก้ไข" เลือกบุคลากรเอง):\n` +
+        unresolved.map(u => `• ${u.username} (${u.displayName}) — ${u.reason}`).join('\n')
+      : '';
+    if (relinks.length === 0) {
+      safeAlert(`📌 ไม่มีบัญชีที่แก้การผูกอัตโนมัติได้${unresolvedText}`);
+      return;
+    }
+
+    const plan = relinks
+      .map(r => `• ${r.username} (${r.displayName}): ${r.fromName || `รหัส ${r.fromEmployeeId} (ไม่มีในรายชื่อ)`} → ${r.toName}`)
+      .join('\n');
+    if (!safeConfirm(
+      `🔗 ยืนยันย้ายการผูกบัญชี ${relinks.length} บัญชี ไปยังบุคลากรที่ชื่อ-นามสกุลตรงกัน?\n\n${plan}` +
+      unresolvedText +
+      `\n\nหมายเหตุ: ใบลาที่ยื่นไว้ระหว่างที่ผูกผิดจะไม่ถูกย้ายตาม ต้องตรวจแก้เอง`
+    )) {
+      return;
+    }
+
+    const newEmployeeIdByUser = new Map(relinks.map(r => [r.userId, r.toEmployeeId]));
+    const result = await updateUsers(users.map(u => (
+      newEmployeeIdByUser.has(u.id) ? { ...u, employeeId: newEmployeeIdByUser.get(u.id) } : u
+    )));
+    if (result && !result.ok) {
+      safeAlert(
+        `❌ แก้การผูกในเครื่องนี้แล้ว แต่บันทึกขึ้นฐานข้อมูลไม่สำเร็จ\n` +
+        `เครื่องอื่นจะยังเห็นการผูกแบบเดิมจนกว่าจะแก้ปัญหานี้\n\n` +
+        result.errors.join('\n\n')
+      );
+      return;
+    }
+    safeAlert(`✅ แก้การผูกบัญชีเรียบร้อย ${relinks.length} บัญชี`);
+  };
+
   const handleBatchCreateUsers = async () => {
     const unlinkedEmps = employeesData.filter(emp => !users.some(u => String(u.employeeId) === String(emp.id)));
     if (unlinkedEmps.length === 0) {
@@ -301,6 +351,15 @@ const UserManagement = ({ employeesData = [] }) => {
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px', flexWrap: 'wrap', gap: '10px' }}>
         <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>👥 จัดการบัญชีผู้ใช้งาน ({users.length} บัญชี)</h3>
         <div style={{ display: 'flex', gap: '8px' }}>
+          {(relinkPlan.relinks.length > 0 || relinkPlan.unresolved.length > 0) && (
+            <button
+              onClick={handleAutoRelink}
+              title="ย้ายบัญชีที่ผูกผิดคนไปยังบุคลากรที่ชื่อ-นามสกุลตรงกันเพียงคนเดียว"
+              style={{ padding: '8px 16px', background: 'rgba(245,158,11,0.10)', border: '1px solid rgba(245,158,11,0.35)', color: 'var(--orange, #f59e0b)', borderRadius: '9px', cursor: 'pointer', fontWeight: 700, fontSize: '0.82rem' }}
+            >
+              🔗 แก้การผูกผิดอัตโนมัติ ({relinkPlan.relinks.length} บัญชี)
+            </button>
+          )}
           <button
             onClick={handleBatchCreateUsers}
             style={{ padding: '8px 16px', background: 'rgba(6,182,212,0.08)', border: '1px solid rgba(6,182,212,0.25)', color: 'var(--cyan)', borderRadius: '9px', cursor: 'pointer', fontWeight: 700, fontSize: '0.82rem' }}
