@@ -15,8 +15,10 @@ const idOf = (value) => (value == null || value === '' ? null : String(value));
 //   relinks:    { userId, username, displayName, fromEmployeeId, fromName, toEmployeeId, toName }
 //   unresolved: { userId, username, displayName, reason }
 // An account is moved only when exactly one employee has its full name
-// (title-free, surname included) and no account that stays where it is holds
-// that employee.
+// (title-free, surname included), and no account of a *different* person that
+// stays where it is holds that employee. Accounts with the same name are the
+// same person - auto-enrolment gave some people two or three logins - so they
+// may share an employee: that keeps every login the person might use working.
 export const planAccountRelinks = (users, employees) => {
   const employeeById = new Map((employees || []).map(e => [String(e.id), e]));
   const employeesByName = new Map();
@@ -30,17 +32,13 @@ export const planAccountRelinks = (users, employees) => {
   const unresolved = [];
   const proposals = new Map(); // userId → proposal
   const wrongUsers = [];
-  const correctHolders = new Set(); // employee ids held by correctly linked accounts
 
   (users || []).forEach(u => {
     const linkedId = idOf(u.employeeId);
     const nameKey = cleanNameForMatch(u.displayName);
     if (!linkedId || !nameKey) return; // nothing to repair, or nothing to repair it by
     const linked = employeeById.get(linkedId);
-    if (linked && cleanNameForMatch(linked.name) === nameKey) {
-      correctHolders.add(linkedId);
-      return;
-    }
+    if (linked && cleanNameForMatch(linked.name) === nameKey) return; // linked correctly
     wrongUsers.push({ user: u, linkedId, linked, nameKey });
   });
 
@@ -54,7 +52,6 @@ export const planAccountRelinks = (users, employees) => {
     if (matches.length === 0) return leave(u, 'ไม่พบบุคลากรชื่อนี้ในรายชื่อ');
     if (matches.length > 1) return leave(u, 'มีบุคลากรชื่อ-นามสกุลนี้มากกว่า 1 คน');
     const target = matches[0];
-    if (correctHolders.has(String(target.id))) return leave(u, 'บุคลากรคนนี้ผูกกับบัญชีอื่นอยู่แล้ว');
     proposals.set(u.id, {
       userId: u.id,
       username: u.username,
@@ -66,18 +63,11 @@ export const planAccountRelinks = (users, employees) => {
     });
   });
 
-  // Two accounts wanting the same employee: neither can be right on its own.
-  const wanted = new Map();
-  proposals.forEach(p => wanted.set(p.toEmployeeId, (wanted.get(p.toEmployeeId) || 0) + 1));
-  proposals.forEach((p, userId) => {
-    if (wanted.get(p.toEmployeeId) > 1) {
-      proposals.delete(userId);
-      leave(p, 'มีหลายบัญชีชื่อเดียวกันที่ต้องการบุคลากรคนนี้');
-    }
-  });
-
-  // A target is free only if every account still linked to it is moving away.
-  // Dropping one move can keep its old employee taken, so repeat until stable.
+  // An account linked to the wrong person that cannot be moved still holds that
+  // person's employee, and handing it to someone else would put two different
+  // people on one record. Dropping a move can keep its old employee taken in
+  // turn, so repeat until stable. (Correctly linked holders never block: they
+  // have the target's name, so they are the same person.)
   let changed = true;
   while (changed) {
     changed = false;
@@ -88,7 +78,7 @@ export const planAccountRelinks = (users, employees) => {
     proposals.forEach((p, userId) => {
       if (stillHeld.has(p.toEmployeeId)) {
         proposals.delete(userId);
-        leave(p, 'บุคลากรคนนี้ผูกกับบัญชีอื่นอยู่แล้ว');
+        leave(p, 'บุคลากรคนนี้ยังผูกกับบัญชีของคนอื่นที่ย้ายอัตโนมัติไม่ได้');
         changed = true;
       }
     });
