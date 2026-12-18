@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { restoreSettingsFromCloud } from './utils/cloudSettings.js';
-import { getAppState, setAppState } from './utils/appState.js';
+import { getAppState, readAppStateForUpdate } from './utils/appState.js';
+import { writeRosterToCloud, markRosterConfirmed, decideRosterLoad } from './utils/rosterGuard.js';
 import { getSupabaseConfig, getMainSupabaseConfig, SUPABASE_CONFIG } from './config/supabaseConfig.js';
 import {
   MONTHS_LIST,
@@ -372,7 +373,7 @@ function App() {
       const serialized = serializeEmployeesForCloud(employeesData);
       // Skip if this exact snapshot is the one we just restored from the cloud.
       if (serialized === lastCloudSnapshotRef.current) return;
-      const ok = await setAppState('employees_data', serialized);
+      const ok = await writeRosterToCloud(serialized);
       if (ok) {
         lastCloudSnapshotRef.current = serialized;
         cacheEmployeeIdMap(employeesData);
@@ -544,11 +545,21 @@ function App() {
         }
 
         // Full employee snapshot, if one has been synced to the cloud.
+        // A failed read is reported as such, not as "no roster": treating it as
+        // an empty cloud is what used to rebuild the roster from scan data and
+        // write that over the real one.
         let restoredCloudState = false;
-        const cloudEmployees = await getAppState('employees_data');
+        const cloudRead = await readAppStateForUpdate('employees_data');
+        const rosterSource = decideRosterLoad(cloudRead);
+        const cloudEmployees = cloudRead.value;
+        if (rosterSource === 'keep') {
+          console.error('อ่านรายชื่อบุคลากรจากคลาวด์ไม่สำเร็จ — คงรายชื่อเดิมไว้ ไม่สร้างใหม่จากระบบสแกน และจะลองใหม่ในรอบถัดไป');
+          return;
+        }
         if (cloudEmployees) {
           if (cloudEmployees === lastCloudSnapshotRef.current) {
             restoredCloudState = true;
+            markRosterConfirmed();
           } else {
             try {
               // Months the snapshot left out are put back here, at the one
@@ -556,6 +567,7 @@ function App() {
               // to know the stored form is abbreviated.
               const parsed = expandEmployeesFromCloud(JSON.parse(cloudEmployees));
               if (Array.isArray(parsed) && parsed.length > 0) {
+                markRosterConfirmed();
                 // Anyone registered for face-scan but missing from the cloud
                 // roster is a new hire - enrol them and give them a login.
                 const newHires = (dbEmps && dbEmps.length > 0) ? buildNewEmployeesFromScan(
@@ -586,7 +598,7 @@ function App() {
 
                 if (newHires.length > 0) {
                   // Push to Main Supabase Cloud app_state immediately
-                  setAppState('employees_data', newSerialized).catch(e =>
+                  writeRosterToCloud(newSerialized).catch(e =>
                     console.error("Failed to sync new hires to app_state", e)
                   );
 
@@ -647,6 +659,9 @@ function App() {
         }
 
         if (restoredCloudState) return;
+        // The cloud has a roster we could not use (unreadable). Rebuilding one
+        // from scan data and saving it would destroy it - leave it alone.
+        if (rosterSource !== 'seed') return;
         
         // Filter out duplicate employees (วรรณเพ็ญ, ธนัญญา) to keep only the active ones in use
         const duplicateIdsToExclude = new Set([
@@ -748,6 +763,8 @@ function App() {
             };
           });
 
+          // The cloud genuinely has no roster yet, so this one seeds it.
+          markRosterConfirmed();
           setEmployeesData(sortEmployeesByUserListOrder(mergedData));
         }
       } catch (err) {
@@ -848,7 +865,7 @@ function App() {
 
     // Save directly to cloud app_state immediately
     try {
-      await setAppState('employees_data', serializeEmployeesForCloud(nextEmployees));
+      await writeRosterToCloud(serializeEmployeesForCloud(nextEmployees));
     } catch (e) {
       console.error('Failed to sync app_state on add', e);
     }
@@ -914,7 +931,7 @@ function App() {
 
     // Save directly to cloud app_state immediately
     try {
-      await setAppState('employees_data', serializeEmployeesForCloud(nextEmployees));
+      await writeRosterToCloud(serializeEmployeesForCloud(nextEmployees));
     } catch (e) {
       console.error('Failed to sync app_state on delete', e);
     }
@@ -1007,7 +1024,7 @@ function App() {
     }
 
     const serialized = serializeEmployeesForCloud(nextEmployeesData);
-    setAppState('employees_data', serialized).then(ok => {
+    writeRosterToCloud(serialized).then(ok => {
       if (ok) {
         lastCloudSnapshotRef.current = serialized;
       }

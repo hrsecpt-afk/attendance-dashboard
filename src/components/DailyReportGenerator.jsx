@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { exportPdf } from '../utils/exportDocument.js';
 import { pushDailyOverrides, fetchCloudDay, OVERRIDES_KEY } from '../utils/dailyOverridesSync.js';
+import { isRosterConfirmed } from '../utils/rosterGuard.js';
 import { getSupabaseConfig, getMainSupabaseConfig } from '../config/supabaseConfig.js';
 
 // Helper to classify positions into the template categories
@@ -416,21 +417,26 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
       setAttendanceStatuses(newStatuses);
       setCheckInTimes(newTimes);
 
-      // Auto-save to daily overrides to sync with the stats and report pages
+      // Auto-save to daily overrides to sync with the stats and report pages.
+      // Not while the roster is a stand-in: statuses are keyed by employee id,
+      // and a day saved under the wrong ids shows up blank once the real
+      // roster arrives.
       const savedData = localStorage.getItem('attendance_dashboard_daily_overrides') || '{}';
-      try {
-        const overrides = JSON.parse(savedData);
-        overrides[targetDate] = {
-          statuses: newStatuses,
-          times: newTimes,
-          signeePersonnelHead,
-          signeePersonnelStaff,
-          signeeDirector
-        };
-        localStorage.setItem(OVERRIDES_KEY, JSON.stringify(overrides));
-        syncOverridesToSupabase([targetDate], { keepExisting: true });
-      } catch (e) {
-        console.error("Auto-save daily overrides failed:", e);
+      if (isRosterConfirmed()) {
+        try {
+          const overrides = JSON.parse(savedData);
+          overrides[targetDate] = {
+            statuses: newStatuses,
+            times: newTimes,
+            signeePersonnelHead,
+            signeePersonnelStaff,
+            signeeDirector
+          };
+          localStorage.setItem(OVERRIDES_KEY, JSON.stringify(overrides));
+          syncOverridesToSupabase([targetDate], { keepExisting: true });
+        } catch (e) {
+          console.error("Auto-save daily overrides failed:", e);
+        }
       }
 
       setApiStatus(`✅ ดึงข้อมูลสำเร็จ: โหลดประวัติพนักงานแล้ว ${checkInRows.length} รายการ`);
@@ -617,6 +623,12 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
     // only mean the roster has not finished loading yet.
     if (Object.keys(attendanceStatuses).length === 0) {
       setApiStatus('⚠️ ยังโหลดรายชื่อบุคลากรไม่เสร็จ กรุณารอสักครู่แล้วกดบันทึกอีกครั้ง');
+      return;
+    }
+    // Saved statuses are keyed by employee id. Until the real roster has come
+    // from the cloud, the ids on screen may not be the real ones.
+    if (!isRosterConfirmed()) {
+      setApiStatus('⚠️ ยังโหลดรายชื่อบุคลากรจากระบบคลาวด์ไม่สำเร็จ จึงยังบันทึกไม่ได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วรีเฟรชหน้า');
       return;
     }
 

@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { getMainSupabaseConfig } from '../config/supabaseConfig.js';
-import { setAppState } from '../utils/appState.js';
+import { writeRosterToCloud } from '../utils/rosterGuard.js';
 import { serializeEmployeesForCloud } from '../utils/leaveDataHelpers.js';
 import { nextEmployeeId } from '../utils/employeeIds.js';
 import { useAuth } from '../context/AuthContext.jsx';
@@ -266,7 +266,7 @@ const PersonnelManager = ({ employeesData, setEmployeesData }) => {
     setSyncing(true);
     try {
       // 1. Sync to app_state key-value store first so the roster is permanently preserved
-      await setAppState('employees_data', serializeEmployeesForCloud(employeesData));
+      await writeRosterToCloud(serializeEmployeesForCloud(employeesData));
 
       // 2. Sync employees
       const employeesPayload = employeesData.map(emp => ({
@@ -366,7 +366,7 @@ const PersonnelManager = ({ employeesData, setEmployeesData }) => {
 
     // Save directly to cloud app_state immediately
     try {
-      await setAppState('employees_data', serializeEmployeesForCloud(nextEmployees));
+      await writeRosterToCloud(serializeEmployeesForCloud(nextEmployees));
     } catch (e) {
       console.error('Failed to sync app_state on add', e);
     }
@@ -407,7 +407,7 @@ const PersonnelManager = ({ employeesData, setEmployeesData }) => {
 
     // Save directly to cloud app_state immediately
     try {
-      await setAppState('employees_data', serializeEmployeesForCloud(nextEmployees));
+      await writeRosterToCloud(serializeEmployeesForCloud(nextEmployees));
     } catch (e) {
       console.error('Failed to sync app_state on edit', e);
     }
@@ -440,7 +440,7 @@ const PersonnelManager = ({ employeesData, setEmployeesData }) => {
 
     // Save directly to cloud app_state immediately
     try {
-      await setAppState('employees_data', serializeEmployeesForCloud(nextEmployees));
+      await writeRosterToCloud(serializeEmployeesForCloud(nextEmployees));
     } catch (e) {
       console.error('Failed to sync app_state on delete', e);
     }
