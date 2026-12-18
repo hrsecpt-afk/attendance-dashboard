@@ -1,4 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import SignatureModal from './SignatureModal.jsx';
+import { signatureStateKey, buildSignatureRecord } from '../utils/leaveSignature.js';
+import { cleanLeaveReason } from '../utils/leaveReason.js';
+import { setAppState } from '../utils/appState.js';
 import { readRequestIdFromSearch, resolveRequestFocus, searchWithoutRequest } from '../utils/leaveDeepLink.js';
 import { buildNewLeaveRequestMessage, buildLeaveStatusMessage } from '../utils/telegramMessages.js';
 import { PUBLIC_APP_URL } from '../config/appConfig.js';
@@ -1255,6 +1259,26 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
   // Director Action (Approve / Reject)
   // Optimistic: the card flips to its new status immediately, the server call runs in the
   // background, and only a failure rolls the card back. No confirm()/alert() round trips.
+  // ── Signing a decision ──
+  // Approve / reject first opens the signature pad; the decision is recorded
+  // only once the signature itself has been saved, so no decision goes out
+  // unsigned. One record per request in app_state (see leaveSignature.js).
+  const [signTarget, setSignTarget] = useState(null); // { requestId, status }
+
+  const handleSignedDecision = async (image) => {
+    const { requestId, status } = signTarget;
+    const record = buildSignatureRecord({
+      image,
+      status,
+      signerName: currentUser?.displayName || '',
+      signedAt: new Date().toISOString(),
+    });
+    const saved = await setAppState(signatureStateKey(requestId), record);
+    if (!saved) throw new Error('บันทึกลายมือชื่อไม่สำเร็จ (เชื่อมต่อฐานข้อมูลไม่ได้) — ใบลายังไม่ถูกอนุมัติ กรุณาลองใหม่');
+    setSignTarget(null);
+    await handleUpdateStatus(requestId, status);
+  };
+
   const handleUpdateStatus = async (requestId, newStatus) => {
     const req = requests.find(r => r.id === requestId);
     if (!req || req.status === newStatus) return;
@@ -2388,9 +2412,9 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
                         <span style={{ marginLeft: 'auto', fontWeight: 800, fontSize: '0.9rem', color: typeColor }}>{req.days} วัน</span>
                       </div>
 
-                      {req.reason && (
+                      {cleanLeaveReason(req.reason) && (
                         <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontStyle: 'italic', marginBottom: '10px', padding: '6px 8px', background: 'rgba(255,255,255,0.02)', borderRadius: '6px', borderLeft: '2px solid var(--border-color)' }}>
-                          "{req.reason}"
+                          "{cleanLeaveReason(req.reason)}"
                         </div>
                       )}
 
@@ -2404,8 +2428,8 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
                         {(isDirector || isAdmin) && req.status === 'pending' && (
                           <>
                             <input type="text" placeholder="ความเห็น ผอ. (ถ้ามี)..." value={directorComments[req.id] || ''} onChange={e => setDirectorComments(prev => ({ ...prev, [req.id]: e.target.value }))} style={{ flex: '1 1 100%', padding: '5px 8px', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-dark)', color: 'var(--text-main)', fontSize: '0.75rem' }} />
-                            <button onClick={() => handleUpdateStatus(req.id, 'approved')} style={{ flex: 1, padding: '5px 10px', background: 'var(--green)', border: 'none', color: '#fff', borderRadius: '6px', fontWeight: 'bold', fontSize: '0.75rem', cursor: 'pointer' }}>✅ อนุมัติ</button>
-                            <button onClick={() => handleUpdateStatus(req.id, 'rejected')} style={{ flex: 1, padding: '5px 10px', background: 'var(--red)', border: 'none', color: '#fff', borderRadius: '6px', fontWeight: 'bold', fontSize: '0.75rem', cursor: 'pointer' }}>❌ ปฏิเสธ</button>
+                            <button onClick={() => setSignTarget({ requestId: req.id, status: 'approved' })} style={{ flex: 1, padding: '5px 10px', background: 'var(--green)', border: 'none', color: '#fff', borderRadius: '6px', fontWeight: 'bold', fontSize: '0.75rem', cursor: 'pointer' }}>✅ อนุมัติ</button>
+                            <button onClick={() => setSignTarget({ requestId: req.id, status: 'rejected' })} style={{ flex: 1, padding: '5px 10px', background: 'var(--red)', border: 'none', color: '#fff', borderRadius: '6px', fontWeight: 'bold', fontSize: '0.75rem', cursor: 'pointer' }}>❌ ปฏิเสธ</button>
                           </>
                         )}
                         <button onClick={() => setActivePrintRequest(req)} style={{ padding: '5px 12px', background: 'rgba(6,182,212,0.08)', border: '1px solid rgba(6,182,212,0.25)', color: 'var(--cyan)', borderRadius: '6px', fontWeight: 'bold', fontSize: '0.75rem', cursor: 'pointer' }} title="ดูตัวอย่างใบลาก่อนสั่งพิมพ์">👁️ พรีวิวใบลา</button>
@@ -2446,7 +2470,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
                           <td data-label="ประเภท" style={{ padding: '10px' }}><span style={{ color: typeColor, fontWeight: 700 }}>{formatLeaveType(req.leave_type)}</span></td>
                           <td data-label="วันที่ขอลา" style={{ padding: '10px', whiteSpace: 'nowrap' }}>{formatDateThai(req.start_date)} – {formatDateThai(req.end_date)}</td>
                           <td data-label="จำนวน" style={{ padding: '10px', fontWeight: 'bold', color: typeColor }}>{req.days} วัน</td>
-                          <td data-label="เหตุผล" style={{ padding: '10px', color: 'var(--text-muted)', maxWidth: '120px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{req.reason || '-'}</td>
+                          <td data-label="เหตุผล" style={{ padding: '10px', color: 'var(--text-muted)', maxWidth: '120px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{cleanLeaveReason(req.reason) || '-'}</td>
                           <td data-label="สถานะ" style={{ padding: '10px' }}>
                             <span style={{ color: si.color, background: si.bg, border: `1px solid ${si.border}`, padding: '3px 8px', borderRadius: '6px', fontSize: '0.70rem', fontWeight: 700 }}>{si.text}</span>
                           </td>
@@ -2456,8 +2480,8 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '150px' }}>
                                   <input type="text" placeholder="ความเห็น..." value={directorComments[req.id] || ''} onChange={e => setDirectorComments(prev => ({ ...prev, [req.id]: e.target.value }))} style={{ padding: '4px 7px', borderRadius: '5px', border: '1px solid var(--border-color)', background: 'var(--bg-dark)', color: 'var(--text-main)', fontSize: '0.72rem' }} />
                                   <div style={{ display: 'flex', gap: '4px' }}>
-                                    <button onClick={() => handleUpdateStatus(req.id, 'approved')} style={{ flex: 1, padding: '4px', background: 'var(--green)', border: 'none', color: '#fff', borderRadius: '5px', fontWeight: 'bold', fontSize: '0.70rem', cursor: 'pointer' }}>✅</button>
-                                    <button onClick={() => handleUpdateStatus(req.id, 'rejected')} style={{ flex: 1, padding: '4px', background: 'var(--red)', border: 'none', color: '#fff', borderRadius: '5px', fontWeight: 'bold', fontSize: '0.70rem', cursor: 'pointer' }}>❌</button>
+                                    <button onClick={() => setSignTarget({ requestId: req.id, status: 'approved' })} style={{ flex: 1, padding: '4px', background: 'var(--green)', border: 'none', color: '#fff', borderRadius: '5px', fontWeight: 'bold', fontSize: '0.70rem', cursor: 'pointer' }}>✅</button>
+                                    <button onClick={() => setSignTarget({ requestId: req.id, status: 'rejected' })} style={{ flex: 1, padding: '4px', background: 'var(--red)', border: 'none', color: '#fff', borderRadius: '5px', fontWeight: 'bold', fontSize: '0.70rem', cursor: 'pointer' }}>❌</button>
                                   </div>
                                 </div>
                               )}
@@ -2954,6 +2978,21 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
           </form>
         </div>
       )}
+
+      {/* Signing a decision */}
+      {signTarget && (() => {
+        const target = requests.find(r => r.id === signTarget.requestId);
+        if (!target) return null;
+        return (
+          <SignatureModal
+            request={target}
+            decision={signTarget.status}
+            signerName={currentUser?.displayName}
+            onCancel={() => setSignTarget(null)}
+            onConfirm={handleSignedDecision}
+          />
+        );
+      })()}
 
       {/* Printing Modal */}
       {activePrintRequest && (

@@ -34,3 +34,9 @@ test('escapeTelegramHtml handles empty values', () => {
   assert.equal(escapeTelegramHtml(null), '');
   assert.equal(escapeTelegramHtml('a&b'), 'a&amp;b');
 });
+
+test('the reason in Telegram leaves out the stored email and approval code', () => {
+  const { text } = buildNewLeaveRequestMessage({ ...req, reason: 'ป่วย [EMAIL:a@b.com] [TOKEN:ut49e]' }, { appUrl: APP, formatDate: fmt });
+  assert.match(text, /<b>เหตุผล:<\/b> ป่วย\n/);
+  assert.doesNotMatch(text, /EMAIL|TOKEN|a@b\.com/);
+});

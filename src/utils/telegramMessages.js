@@ -1,3 +1,5 @@
+import { cleanLeaveReason } from './leaveReason.js';
+
 // Telegram notifications for the online leave system.
 //
 // Messages use parse_mode HTML, where a stray "<" or "&" in user-typed text
@@ -26,7 +28,7 @@ export const buildNewLeaveRequestMessage = (req, { appUrl, formatDate }) => {
     `📝 <b>ประเภท:</b> ${e(req.leave_type)}\n` +
     `📅 <b>วันที่ลา:</b> ${e(formatDate(req.start_date))} ถึง ${e(formatDate(req.end_date))}\n` +
     `⏱️ <b>รวม:</b> ${e(req.days)} วันทำการ\n` +
-    `📌 <b>เหตุผล:</b> ${e(req.reason || '-')}\n` +
+    `📌 <b>เหตุผล:</b> ${e(cleanLeaveReason(req.reason) || '-')}\n` +
     `📞 <b>เบอร์ติดต่อ:</b> ${e(req.phone || '-')}\n\n` +
     `👇 กดปุ่มด้านล่างเพื่อเปิดคำขอนี้และพิจารณาอนุมัติ`;
   return {
