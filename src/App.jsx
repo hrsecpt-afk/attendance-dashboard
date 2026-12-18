@@ -39,6 +39,8 @@ import IndividualLeaveSummaryReport from './components/IndividualLeaveSummaryRep
 import PersonnelManager from './components/PersonnelManager';
 import NotificationBell from './components/NotificationBell';
 import MyDashboard from './components/MyDashboard';
+import { mergePendingIntoCloud } from './utils/dailyOverridesSync.js';
+import { nextEmployeeId } from './utils/employeeIds.js';
 const monthsList = MONTHS_LIST;
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -222,13 +224,11 @@ const buildEmptyLeaveYear = () => {
 
 // Everyone in the scan system who is not on the roster yet, as roster records.
 // `alreadyEnrolled` carries names added earlier in this session, so a refresh
-// that races the cloud write cannot enrol the same person twice.
-const buildNewEmployeesFromScan = (scanEmployees, roster, alreadyEnrolled) => {
+// that races the cloud write cannot enrol the same person twice. `users` is
+// there so an id a login still points at is never handed to someone new.
+const buildNewEmployeesFromScan = (scanEmployees, roster, alreadyEnrolled, users) => {
   const known = new Set(roster.map(e => cleanNameForMatch(e.name)));
-  let nextId = roster.reduce(
-    (max, e) => (typeof e.id === 'number' && e.id > max ? e.id : max),
-    0
-  );
+  let nextId = nextEmployeeId(roster, users) - 1;
 
   const added = [];
   (scanEmployees || []).forEach(scanEmp => {
@@ -533,7 +533,8 @@ function App() {
         ) {
           try {
             JSON.parse(cloudOverrides); // validate before storing
-            localStorage.setItem('attendance_dashboard_daily_overrides', cloudOverrides);
+            // Days saved here that have not reached the cloud yet stay on top.
+            localStorage.setItem('attendance_dashboard_daily_overrides', mergePendingIntoCloud(cloudOverrides));
             lastOverridesSnapshotRef.current = cloudOverrides;
             setOverridesVersion(v => v + 1);
             console.log("☁️ Restored daily_overrides from Supabase Cloud Sync");
@@ -558,7 +559,7 @@ function App() {
                 // Anyone registered for face-scan but missing from the cloud
                 // roster is a new hire - enrol them and give them a login.
                 const newHires = (dbEmps && dbEmps.length > 0) ? buildNewEmployeesFromScan(
-                  dbEmps, parsed, enrolledScanNamesRef.current
+                  dbEmps, parsed, enrolledScanNamesRef.current, usersRef.current
                 ) : [];
 
                 if (newHires.length > 0 && cfg?.url && cfg?.key) {

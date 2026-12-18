@@ -139,6 +139,33 @@ export async function getAppStateWithMeta(key) {
   return { value, updatedAt };
 }
 
+// Read a key for a read-modify-write. Unlike getAppState, a failed read is
+// reported as `ok: false` instead of falling back on an older copy, because
+// writing back a merge built on stale data is exactly what loses other
+// devices' changes. Still asks the cheap "has it changed?" question first.
+export async function readAppStateForUpdate(key) {
+  const cached = cache.get(key);
+  if (cached) {
+    const probe = await getAppStateUpdatedAt(key);
+    if (probe.ok && probe.found && probe.updatedAt !== null && probe.updatedAt === cached.updatedAt) {
+      return { ok: true, value: cached.value };
+    }
+  }
+  let full = await fetchRow(key, hasUpdatedAt ? 'value,updated_at' : 'value');
+  if (!full.ok && full.status === 400 && hasUpdatedAt) {
+    hasUpdatedAt = false;
+    full = await fetchRow(key, 'value');
+  }
+  if (!full.ok) return { ok: false, value: null };
+  if (!full.row) {
+    cache.delete(key);
+    return { ok: true, value: null };
+  }
+  const value = full.row.value ?? null;
+  cache.set(key, { updatedAt: full.row.updated_at ?? null, value });
+  return { ok: true, value };
+}
+
 // Read a single key's stored string value (or null if missing / on error).
 export async function getAppState(key) {
   const { value } = await getAppStateWithMeta(key);

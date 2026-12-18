@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { exportPdf } from '../utils/exportDocument.js';
-import { setAppState } from '../utils/appState.js';
+import { pushDailyOverrides, fetchCloudDay, OVERRIDES_KEY } from '../utils/dailyOverridesSync.js';
 import { getSupabaseConfig, getMainSupabaseConfig } from '../config/supabaseConfig.js';
 
 // Helper to classify positions into the template categories
@@ -81,12 +81,13 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
   const [signeeDirector, setSigneeDirector] = useState('นางสาวภัทรภร หมื่นมะเริง');
   const [isSigneeModalOpen, setIsSigneeModalOpen] = useState(false);
 
-  // Push the overrides blob to the cloud and tell App how it went. App uses that
-  // to know whether this browser now holds edits the cloud does not have yet, so
-  // a later cloud refresh cannot quietly overwrite them.
-  const syncOverridesToSupabase = async (overrides) => {
-    const snapshot = JSON.stringify(overrides);
-    const ok = await setAppState('daily_overrides', snapshot);
+  // Send the days edited here to the cloud and tell App how it went. App uses
+  // that to know whether this browser now holds edits the cloud does not have
+  // yet, so a later cloud refresh cannot quietly overwrite them. Only the listed
+  // days are sent and merged into the cloud copy - uploading this browser's
+  // whole copy used to wipe days saved on other devices.
+  const syncOverridesToSupabase = async (dates, options) => {
+    const { ok, snapshot } = await pushDailyOverrides(dates, options);
     if (ok) console.log("☁️ Synced daily overrides to Supabase Cloud");
     else console.error("Failed to sync daily overrides to Supabase Cloud");
     onDailyOverridesSaved?.(snapshot, ok);
@@ -426,8 +427,8 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
           signeePersonnelStaff,
           signeeDirector
         };
-        localStorage.setItem('attendance_dashboard_daily_overrides', JSON.stringify(overrides));
-        syncOverridesToSupabase(overrides);
+        localStorage.setItem(OVERRIDES_KEY, JSON.stringify(overrides));
+        syncOverridesToSupabase([targetDate], { keepExisting: true });
       } catch (e) {
         console.error("Auto-save daily overrides failed:", e);
       }
@@ -526,18 +527,24 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
     );
   };
 
-  // Load daily data: check local overrides first, otherwise fetch from Supabase
+  const showSavedDay = (entry) => {
+    setAttendanceStatuses(entry.statuses || {});
+    setCheckInTimes(entry.times || {});
+    if (entry.signeePersonnelHead) setSigneePersonnelHead(entry.signeePersonnelHead);
+    if (entry.signeePersonnelStaff) setSigneePersonnelStaff(entry.signeePersonnelStaff);
+    if (entry.signeeDirector) setSigneeDirector(entry.signeeDirector);
+  };
+
+  // Load daily data: this browser's saved copy first, then the cloud (the day
+  // may have been saved on another device this browser has not caught up with),
+  // and only then the raw scan data.
   const loadDailyData = async (targetDate) => {
-    const savedData = localStorage.getItem('attendance_dashboard_daily_overrides');
+    const savedData = localStorage.getItem(OVERRIDES_KEY);
     if (savedData) {
       try {
         const overrides = JSON.parse(savedData);
         if (overrides[targetDate]) {
-          setAttendanceStatuses(overrides[targetDate].statuses || {});
-          setCheckInTimes(overrides[targetDate].times || {});
-          if (overrides[targetDate].signeePersonnelHead) setSigneePersonnelHead(overrides[targetDate].signeePersonnelHead);
-          if (overrides[targetDate].signeePersonnelStaff) setSigneePersonnelStaff(overrides[targetDate].signeePersonnelStaff);
-          if (overrides[targetDate].signeeDirector) setSigneeDirector(overrides[targetDate].signeeDirector);
+          showSavedDay(overrides[targetDate]);
           setApiStatus(`💾 โหลดข้อมูลที่ปรับปรุงและบันทึกไว้ในเครื่องประจำวันเรียบร้อยแล้ว`);
           await applyLeavesToStatuses(targetDate);
           return;
@@ -545,6 +552,21 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
       } catch (e) {
         console.error("Failed to parse daily overrides", e);
       }
+    }
+
+    const { entry: cloudEntry } = await fetchCloudDay(targetDate);
+    if (cloudEntry) {
+      try {
+        const overrides = JSON.parse(localStorage.getItem(OVERRIDES_KEY) || '{}');
+        overrides[targetDate] = cloudEntry;
+        localStorage.setItem(OVERRIDES_KEY, JSON.stringify(overrides));
+      } catch (e) {
+        console.warn('Could not keep the cloud copy of this day locally', e);
+      }
+      showSavedDay(cloudEntry);
+      setApiStatus(`☁️ โหลดรายงานที่บันทึกไว้ของวันนี้จากระบบคลาวด์เรียบร้อยแล้ว`);
+      await applyLeavesToStatuses(targetDate);
+      return;
     }
 
     // Fallback to fetch from Supabase
@@ -609,8 +631,8 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
         signeePersonnelStaff,
         signeeDirector
       };
-      localStorage.setItem('attendance_dashboard_daily_overrides', JSON.stringify(overrides));
-      syncOverridesToSupabase(overrides);
+      localStorage.setItem(OVERRIDES_KEY, JSON.stringify(overrides));
+      syncOverridesToSupabase([rawDate]);
       setApiStatus(`✅ บันทึกรายงานประจำวันที่ ${formattedThaiDate} ลงในบราวเซอร์เรียบร้อยแล้ว!`);
     } catch (e) {
       console.error(e);
@@ -788,8 +810,8 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
         try {
           const overrides = JSON.parse(savedData);
           delete overrides[rawDate];
-          localStorage.setItem('attendance_dashboard_daily_overrides', JSON.stringify(overrides));
-          syncOverridesToSupabase(overrides);
+          localStorage.setItem(OVERRIDES_KEY, JSON.stringify(overrides));
+          syncOverridesToSupabase([rawDate]);
         } catch (e) {}
       }
       

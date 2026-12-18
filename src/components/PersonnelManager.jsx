@@ -2,6 +2,8 @@ import React, { useState, useMemo } from 'react';
 import { getMainSupabaseConfig } from '../config/supabaseConfig.js';
 import { setAppState } from '../utils/appState.js';
 import { serializeEmployeesForCloud } from '../utils/leaveDataHelpers.js';
+import { nextEmployeeId } from '../utils/employeeIds.js';
+import { useAuth } from '../context/AuthContext.jsx';
 
 // ────────────────────────────────────────────────────────
 // Helpers
@@ -235,6 +237,7 @@ const EmployeeFormModal = ({ mode, employee, onSave, onClose }) => {
 // Main PersonnelManager Component
 // ────────────────────────────────────────────────────────
 const PersonnelManager = ({ employeesData, setEmployeesData }) => {
+  const { users } = useAuth();
   const [searchQuery, setSearchQuery] = useState('');
   const [filterPosition, setFilterPosition] = useState('');
   const [filterLocation, setFilterLocation] = useState('');
@@ -340,7 +343,8 @@ const PersonnelManager = ({ employeesData, setEmployeesData }) => {
 
   // ── ADD Employee ──────────────────────────────────────
   const handleAdd = async (data) => {
-    const newId = employeesData.length > 0 ? Math.max(...employeesData.map(e => (typeof e.id === 'number' ? e.id : 0))) + 1 : 1;
+    // Not just roster max + 1: an id a login still points at must stay unused.
+    const newId = nextEmployeeId(employeesData, users);
     const newEmp = {
       id: newId,
       name: data.name,
