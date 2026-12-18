@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth, ROLE_LABELS, ROLE_COLORS, makeUniqueUsername } from '../context/AuthContext';
 import { pushSettingsToCloud } from '../utils/cloudSettings.js';
+import { cleanNameForMatch } from '../utils/leaveDataHelpers.js';
 
 const COLLAPSE_STORAGE_KEY = 'user_management_collapsed';
 
@@ -370,6 +371,11 @@ const UserManagement = ({ employeesData = [] }) => {
           <tbody>
             {users.map(u => {
               const linked = employeesData.find(emp => String(emp.id) === String(u.employeeId));
+              // The account name and the linked employee should be the same
+              // person. When they are not, the link points at the wrong id and
+              // this user sees someone else's leave records.
+              const nameMismatch = Boolean(linked && u.displayName &&
+                cleanNameForMatch(u.displayName) !== cleanNameForMatch(linked.name));
               const showPass = showPassMap[u.id];
               return (
                 <tr key={u.id} style={{ borderBottom: '1px solid rgba(255,255,255,0.04)', transition: '0.15s' }}
@@ -383,8 +389,11 @@ const UserManagement = ({ employeesData = [] }) => {
                       {ROLE_LABELS[u.role]}
                     </span>
                   </td>
-                  <td style={{ padding: '10px 12px', color: linked ? 'var(--green)' : 'var(--text-muted)', fontSize: '0.8rem' }}>
-                    {linked ? `✅ ${linked.name}` : '—'}
+                  <td
+                    style={{ padding: '10px 12px', color: nameMismatch ? 'var(--orange, #f59e0b)' : linked ? 'var(--green)' : 'var(--text-muted)', fontSize: '0.8rem', fontWeight: nameMismatch ? 700 : undefined }}
+                    title={nameMismatch ? 'ชื่อบัญชีไม่ตรงกับบุคลากรที่ผูกไว้ — กด "แก้ไข" แล้วเลือกบุคลากรให้ถูกคน' : undefined}
+                  >
+                    {nameMismatch ? `⚠️ ผูกผิดคน: ${linked.name}` : linked ? `✅ ${linked.name}` : '—'}
                   </td>
                   <td style={{ padding: '10px 12px' }}>
                     <span style={{ fontFamily: 'monospace', color: 'var(--text-muted)', fontSize: '0.8rem' }}>

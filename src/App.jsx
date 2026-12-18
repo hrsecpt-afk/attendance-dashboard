@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { restoreSettingsFromCloud } from './utils/cloudSettings.js';
-import { getAppState, setAppState } from './utils/appState.js';
+import { getAppState, readAppStateForUpdate } from './utils/appState.js';
+import { writeRosterToCloud, markRosterConfirmed, decideRosterLoad, rosterEditBlockedReason } from './utils/rosterGuard.js';
 import { getSupabaseConfig, getMainSupabaseConfig, SUPABASE_CONFIG } from './config/supabaseConfig.js';
 import {
   MONTHS_LIST,
@@ -39,6 +40,8 @@ import IndividualLeaveSummaryReport from './components/IndividualLeaveSummaryRep
 import PersonnelManager from './components/PersonnelManager';
 import NotificationBell from './components/NotificationBell';
 import MyDashboard from './components/MyDashboard';
+import { mergePendingIntoCloud } from './utils/dailyOverridesSync.js';
+import { nextEmployeeId } from './utils/employeeIds.js';
 const monthsList = MONTHS_LIST;
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -222,13 +225,11 @@ const buildEmptyLeaveYear = () => {
 
 // Everyone in the scan system who is not on the roster yet, as roster records.
 // `alreadyEnrolled` carries names added earlier in this session, so a refresh
-// that races the cloud write cannot enrol the same person twice.
-const buildNewEmployeesFromScan = (scanEmployees, roster, alreadyEnrolled) => {
+// that races the cloud write cannot enrol the same person twice. `users` is
+// there so an id a login still points at is never handed to someone new.
+const buildNewEmployeesFromScan = (scanEmployees, roster, alreadyEnrolled, users) => {
   const known = new Set(roster.map(e => cleanNameForMatch(e.name)));
-  let nextId = roster.reduce(
-    (max, e) => (typeof e.id === 'number' && e.id > max ? e.id : max),
-    0
-  );
+  let nextId = nextEmployeeId(roster, users) - 1;
 
   const added = [];
   (scanEmployees || []).forEach(scanEmp => {
@@ -274,7 +275,7 @@ const buildUsersForEmployees = (newEmployees, existingUsers) => {
 };
 
 function App() {
-  const { currentUser, logout, users, updateUsers, updateProfile } = useAuth();
+  const { currentUser, logout, users, usersLoaded, updateUsers, updateProfile } = useAuth();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isInitialLoadCompleted, setIsInitialLoadCompleted] = useState(false);
   const [selectedYear, setSelectedYear] = useState('2569');
@@ -299,6 +300,9 @@ function App() {
   // Bumped whenever daily_overrides are refreshed from the cloud, to force
   // views that read them from localStorage to recompute.
   const [overridesVersion, setOverridesVersion] = useState(0);
+  // Shown on screen when the roster could not be loaded from the cloud, so a
+  // page that refuses to save says why instead of failing silently.
+  const [rosterLoadError, setRosterLoadError] = useState('');
   const [manualMonthlyOverrides, setManualMonthlyOverrides] = useState(() => {
     try {
       return JSON.parse(localStorage.getItem('attendance_dashboard_manual_monthly_overrides') || '{}');
@@ -372,7 +376,7 @@ function App() {
       const serialized = serializeEmployeesForCloud(employeesData);
       // Skip if this exact snapshot is the one we just restored from the cloud.
       if (serialized === lastCloudSnapshotRef.current) return;
-      const ok = await setAppState('employees_data', serialized);
+      const ok = await writeRosterToCloud(serialized);
       if (ok) {
         lastCloudSnapshotRef.current = serialized;
         cacheEmployeeIdMap(employeesData);
@@ -429,10 +433,20 @@ function App() {
   // the effect does not re-subscribe every render.
   const usersRef = useRef(users);
   const updateUsersRef = useRef(updateUsers);
+  // New hires are only enrolled once the full account list has arrived: until
+  // then `users` is this browser's cache (empty on a new browser), and ids that
+  // existing logins point at would look free.
+  const usersLoadedRef = useRef(usersLoaded);
+  const refreshRosterRef = useRef(null);
   useEffect(() => {
     usersRef.current = users;
     updateUsersRef.current = updateUsers;
-  }, [users, updateUsers]);
+    usersLoadedRef.current = usersLoaded;
+  }, [users, updateUsers, usersLoaded]);
+  // Enrolment skipped while the accounts were loading happens as soon as they are in.
+  useEffect(() => {
+    if (usersLoaded) refreshRosterRef.current?.();
+  }, [usersLoaded]);
 
   // Fetch employees and balances from Supabase on mount AND whenever the tab
   // becomes visible / focused again, so mobile and desktop stay in sync without
@@ -533,7 +547,8 @@ function App() {
         ) {
           try {
             JSON.parse(cloudOverrides); // validate before storing
-            localStorage.setItem('attendance_dashboard_daily_overrides', cloudOverrides);
+            // Days saved here that have not reached the cloud yet stay on top.
+            localStorage.setItem('attendance_dashboard_daily_overrides', mergePendingIntoCloud(cloudOverrides));
             lastOverridesSnapshotRef.current = cloudOverrides;
             setOverridesVersion(v => v + 1);
             console.log("☁️ Restored daily_overrides from Supabase Cloud Sync");
@@ -543,22 +558,41 @@ function App() {
         }
 
         // Full employee snapshot, if one has been synced to the cloud.
+        // A failed read is reported as such, not as "no roster": treating it as
+        // an empty cloud is what used to rebuild the roster from scan data and
+        // write that over the real one.
         let restoredCloudState = false;
-        const cloudEmployees = await getAppState('employees_data');
-        if (cloudEmployees) {
+        const cloudRead = await readAppStateForUpdate('employees_data');
+        const { source: rosterSource, rows: cloudRows } = decideRosterLoad(cloudRead);
+        const cloudEmployees = cloudRead.value;
+        if (rosterSource === 'keep') {
+          console.error('อ่านรายชื่อบุคลากรจากคลาวด์ไม่สำเร็จ — คงรายชื่อเดิมไว้ ไม่สร้างใหม่จากระบบสแกน และจะลองใหม่ในรอบถัดไป');
+          setRosterLoadError('⚠️ โหลดรายชื่อบุคลากรจากระบบคลาวด์ไม่สำเร็จ — ระหว่างนี้จะบันทึกรายงานหรือแก้ไขบุคลากรไม่ได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วรีเฟรชหน้า');
+          return;
+        }
+        if (rosterSource === 'corrupt') {
+          console.error('employees_data ในคลาวด์ไม่ใช่รายชื่อที่อ่านได้ — ไม่เขียนทับ');
+          setRosterLoadError('⛔ ข้อมูลรายชื่อบุคลากรบนคลาวด์อ่านไม่ได้ (employees_data เสีย) — ระบบจะไม่เขียนทับ กรุณาแจ้งผู้ดูแลระบบให้กู้คืนจากสำรอง');
+          return;
+        }
+        if (rosterSource === 'cloud') {
           if (cloudEmployees === lastCloudSnapshotRef.current) {
             restoredCloudState = true;
+            markRosterConfirmed();
+            setRosterLoadError('');
           } else {
             try {
               // Months the snapshot left out are put back here, at the one
               // point the cloud copy enters the app, so nothing downstream has
               // to know the stored form is abbreviated.
-              const parsed = expandEmployeesFromCloud(JSON.parse(cloudEmployees));
+              const parsed = expandEmployeesFromCloud(cloudRows);
               if (Array.isArray(parsed) && parsed.length > 0) {
+                markRosterConfirmed();
+                setRosterLoadError('');
                 // Anyone registered for face-scan but missing from the cloud
                 // roster is a new hire - enrol them and give them a login.
-                const newHires = (dbEmps && dbEmps.length > 0) ? buildNewEmployeesFromScan(
-                  dbEmps, parsed, enrolledScanNamesRef.current
+                const newHires = (dbEmps && dbEmps.length > 0 && usersLoadedRef.current) ? buildNewEmployeesFromScan(
+                  dbEmps, parsed, enrolledScanNamesRef.current, usersRef.current
                 ) : [];
 
                 if (newHires.length > 0 && cfg?.url && cfg?.key) {
@@ -585,7 +619,7 @@ function App() {
 
                 if (newHires.length > 0) {
                   // Push to Main Supabase Cloud app_state immediately
-                  setAppState('employees_data', newSerialized).catch(e =>
+                  writeRosterToCloud(newSerialized).catch(e =>
                     console.error("Failed to sync new hires to app_state", e)
                   );
 
@@ -646,6 +680,9 @@ function App() {
         }
 
         if (restoredCloudState) return;
+        // The cloud has a roster we could not use (unreadable). Rebuilding one
+        // from scan data and saving it would destroy it - leave it alone.
+        if (rosterSource !== 'seed') return;
         
         // Filter out duplicate employees (วรรณเพ็ญ, ธนัญญา) to keep only the active ones in use
         const duplicateIdsToExclude = new Set([
@@ -747,6 +784,9 @@ function App() {
             };
           });
 
+          // The cloud genuinely has no roster yet, so this one seeds it.
+          markRosterConfirmed();
+          setRosterLoadError('');
           setEmployeesData(sortEmployeesByUserListOrder(mergedData));
         }
       } catch (err) {
@@ -771,6 +811,8 @@ function App() {
       fetchEmployeesFromSupabase();
       restoreSettingsFromCloud();
     };
+
+    refreshRosterRef.current = fetchEmployeesFromSupabase;
 
     // Initial load
     lastFetchTs = Date.now();
@@ -818,8 +860,15 @@ function App() {
       alert('โปรดระบุชื่อ-นามสกุล');
       return;
     }
+    const blockedReason = rosterEditBlockedReason({ needsUsers: true, usersLoaded });
+    if (blockedReason) {
+      safeAlert(`⚠️ ${blockedReason}`);
+      return;
+    }
 
-    const newId = employeesData.length > 0 ? Math.max(...employeesData.map(emp => emp.id)) + 1 : 1;
+    // Not just roster max + 1 (which was also NaN once a uuid id was present):
+    // an id a login still points at must stay unused.
+    const newId = nextEmployeeId(employeesData, users);
     const newEmp = {
       id: newId,
       name: newEmpName.trim(),
@@ -847,7 +896,7 @@ function App() {
 
     // Save directly to cloud app_state immediately
     try {
-      await setAppState('employees_data', serializeEmployeesForCloud(nextEmployees));
+      await writeRosterToCloud(serializeEmployeesForCloud(nextEmployees));
     } catch (e) {
       console.error('Failed to sync app_state on add', e);
     }
@@ -903,6 +952,11 @@ function App() {
   const handleDeleteEmployee = async (empId) => {
     const emp = employeesData.find(e => e.id === empId);
     if (!emp) return;
+    const blockedReason = rosterEditBlockedReason();
+    if (blockedReason) {
+      safeAlert(`⚠️ ${blockedReason}`);
+      return;
+    }
 
     if (!safeConfirm(`🚨 ยืนยันการลบคุณ "${emp.name}" ออกจากระบบ? ข้อมูลการปฏิบัติราชการและสถิติทั้งหมดจะหายไปถาวร!`)) {
       return;
@@ -913,7 +967,7 @@ function App() {
 
     // Save directly to cloud app_state immediately
     try {
-      await setAppState('employees_data', serializeEmployeesForCloud(nextEmployees));
+      await writeRosterToCloud(serializeEmployeesForCloud(nextEmployees));
     } catch (e) {
       console.error('Failed to sync app_state on delete', e);
     }
@@ -946,6 +1000,11 @@ function App() {
   };
 
   const handleImportData = (newData) => {
+    const blockedReason = rosterEditBlockedReason();
+    if (blockedReason) {
+      safeAlert(`⚠️ ${blockedReason}`);
+      return;
+    }
     // ถ้าข้อมูลที่นำเข้ามีโครงสร้างรายเดือนครบแล้ว (จาก GoogleSheetsImporter)
     // ให้ใช้ migrateToMonthly โดยตรงเสมอ ไม่ว่า activeMonth จะเป็นเดือนไหน
     const hasFullMonthlyStructure = newData.length > 0 &&
@@ -970,6 +1029,11 @@ function App() {
   };
 
   const handleUpdateEmployee = (updatedEmpForActiveMonth) => {
+    const blockedReason = rosterEditBlockedReason();
+    if (blockedReason) {
+      safeAlert(`⚠️ ${blockedReason}`);
+      return;
+    }
     const nextEmployeesData = employeesData.map(emp => {
       if (emp.id === updatedEmpForActiveMonth.id) {
         const newLeaves = { ...emp.leaves, [activeMonth]: updatedEmpForActiveMonth.leaves };
@@ -1006,7 +1070,7 @@ function App() {
     }
 
     const serialized = serializeEmployeesForCloud(nextEmployeesData);
-    setAppState('employees_data', serialized).then(ok => {
+    writeRosterToCloud(serialized).then(ok => {
       if (ok) {
         lastCloudSnapshotRef.current = serialized;
       }
@@ -1361,6 +1425,11 @@ function App() {
 
   return (
     <div className="dashboard-container">
+      {rosterLoadError && (
+        <div role="alert" className="no-print" style={{ padding: '10px 16px', marginBottom: '12px', borderRadius: '10px', background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.4)', color: 'var(--text-main)', fontWeight: 700, fontSize: '0.85rem' }}>
+          {rosterLoadError}
+        </div>
+      )}
       {/* ============================================================ Header */}
       <header className={`dashboard-header animate-fade-in ${activeView === VIEWS.PRINT_SUMMARY ? 'no-print' : ''}`} style={{ position: 'relative' }}>
         <div className="title-section">

@@ -1,7 +1,9 @@
 import React, { useState, useMemo } from 'react';
 import { getMainSupabaseConfig } from '../config/supabaseConfig.js';
-import { setAppState } from '../utils/appState.js';
-import { serializeEmployeesForCloud } from '../utils/leaveDataHelpers.js';
+import { writeRosterToCloud, rosterEditBlockedReason } from '../utils/rosterGuard.js';
+import { serializeEmployeesForCloud, safeAlert } from '../utils/leaveDataHelpers.js';
+import { nextEmployeeId } from '../utils/employeeIds.js';
+import { useAuth } from '../context/AuthContext.jsx';
 
 // ────────────────────────────────────────────────────────
 // Helpers
@@ -235,6 +237,7 @@ const EmployeeFormModal = ({ mode, employee, onSave, onClose }) => {
 // Main PersonnelManager Component
 // ────────────────────────────────────────────────────────
 const PersonnelManager = ({ employeesData, setEmployeesData }) => {
+  const { users, usersLoaded } = useAuth();
   const [searchQuery, setSearchQuery] = useState('');
   const [filterPosition, setFilterPosition] = useState('');
   const [filterLocation, setFilterLocation] = useState('');
@@ -255,6 +258,11 @@ const PersonnelManager = ({ employeesData, setEmployeesData }) => {
       alert("❌ ไม่พบข้อมูลการเชื่อมต่อ Supabase หรือยังไม่ได้เชื่อมต่อ!");
       return;
     }
+    const blockedReason = rosterEditBlockedReason();
+    if (blockedReason) {
+      safeAlert(`⚠️ ${blockedReason}`);
+      return;
+    }
 
     if (!window.confirm(`📤 ยืนยันซิงค์รายชื่อบุคลากรทั้งหมดจำนวน ${employeesData.length} คน ขึ้นระบบฐานข้อมูล Supabase หรือไม่?\n\n(ระบบจะส่งชื่อและฝ่ายทั้งหมดขึ้นไปจดทะเบียนเพื่อแก้ปัญหาฟิลด์เชื่อมต่อพนักงานภายนอกไม่ครบถ้วน)`)) {
       return;
@@ -263,7 +271,7 @@ const PersonnelManager = ({ employeesData, setEmployeesData }) => {
     setSyncing(true);
     try {
       // 1. Sync to app_state key-value store first so the roster is permanently preserved
-      await setAppState('employees_data', serializeEmployeesForCloud(employeesData));
+      await writeRosterToCloud(serializeEmployeesForCloud(employeesData));
 
       // 2. Sync employees
       const employeesPayload = employeesData.map(emp => ({
@@ -340,7 +348,13 @@ const PersonnelManager = ({ employeesData, setEmployeesData }) => {
 
   // ── ADD Employee ──────────────────────────────────────
   const handleAdd = async (data) => {
-    const newId = employeesData.length > 0 ? Math.max(...employeesData.map(e => (typeof e.id === 'number' ? e.id : 0))) + 1 : 1;
+    const blockedReason = rosterEditBlockedReason({ needsUsers: true, usersLoaded });
+    if (blockedReason) {
+      safeAlert(`⚠️ ${blockedReason}`);
+      return;
+    }
+    // Not just roster max + 1: an id a login still points at must stay unused.
+    const newId = nextEmployeeId(employeesData, users);
     const newEmp = {
       id: newId,
       name: data.name,
@@ -362,7 +376,7 @@ const PersonnelManager = ({ employeesData, setEmployeesData }) => {
 
     // Save directly to cloud app_state immediately
     try {
-      await setAppState('employees_data', serializeEmployeesForCloud(nextEmployees));
+      await writeRosterToCloud(serializeEmployeesForCloud(nextEmployees));
     } catch (e) {
       console.error('Failed to sync app_state on add', e);
     }
@@ -395,6 +409,11 @@ const PersonnelManager = ({ employeesData, setEmployeesData }) => {
 
   // ── EDIT Employee ─────────────────────────────────────
   const handleEdit = async (data) => {
+    const blockedReason = rosterEditBlockedReason();
+    if (blockedReason) {
+      safeAlert(`⚠️ ${blockedReason}`);
+      return;
+    }
     const nextEmployees = employeesData.map(e => e.id === editTarget.id
       ? { ...e, name: data.name, position: data.position, location: data.location, phone: data.phone, email: data.email }
       : e
@@ -403,7 +422,7 @@ const PersonnelManager = ({ employeesData, setEmployeesData }) => {
 
     // Save directly to cloud app_state immediately
     try {
-      await setAppState('employees_data', serializeEmployeesForCloud(nextEmployees));
+      await writeRosterToCloud(serializeEmployeesForCloud(nextEmployees));
     } catch (e) {
       console.error('Failed to sync app_state on edit', e);
     }
@@ -428,6 +447,11 @@ const PersonnelManager = ({ employeesData, setEmployeesData }) => {
 
   // ── DELETE Employee ───────────────────────────────────
   const handleDelete = async (empId) => {
+    const blockedReason = rosterEditBlockedReason();
+    if (blockedReason) {
+      safeAlert(`⚠️ ${blockedReason}`);
+      return;
+    }
     const emp = employeesData.find(e => e.id === empId);
     if (!emp) return;
 
@@ -436,7 +460,7 @@ const PersonnelManager = ({ employeesData, setEmployeesData }) => {
 
     // Save directly to cloud app_state immediately
     try {
-      await setAppState('employees_data', serializeEmployeesForCloud(nextEmployees));
+      await writeRosterToCloud(serializeEmployeesForCloud(nextEmployees));
     } catch (e) {
       console.error('Failed to sync app_state on delete', e);
     }

@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { exportPdf } from '../utils/exportDocument.js';
-import { setAppState } from '../utils/appState.js';
+import { pushDailyOverrides, fetchCloudDay, OVERRIDES_KEY } from '../utils/dailyOverridesSync.js';
+import { isRosterConfirmed } from '../utils/rosterGuard.js';
 import { getSupabaseConfig, getMainSupabaseConfig } from '../config/supabaseConfig.js';
 
 // Helper to classify positions into the template categories
@@ -59,6 +60,8 @@ const formatThaiDate = (rawDate) => {
   return `${day} ${months[monthIndex]} พ.ศ. ${year + 543}`;
 };
 
+const CLOUD_READ_FAILED_MSG = "⚠️ ยังโหลดรายงานที่บันทึกไว้ของวันนี้จากระบบคลาวด์ไม่สำเร็จ จึงยังไม่แสดงข้อมูลสแกนและยังบันทึกไม่ได้ เพื่อไม่ให้ทับรายงานที่อาจบันทึกไว้แล้ว — กด \"ดึงข้อมูล Supabase\" เพื่อลองใหม่";
+
 const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
   const [rawDate, setRawDate] = useState(() => {
     const today = new Date();
@@ -81,12 +84,13 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
   const [signeeDirector, setSigneeDirector] = useState('นางสาวภัทรภร หมื่นมะเริง');
   const [isSigneeModalOpen, setIsSigneeModalOpen] = useState(false);
 
-  // Push the overrides blob to the cloud and tell App how it went. App uses that
-  // to know whether this browser now holds edits the cloud does not have yet, so
-  // a later cloud refresh cannot quietly overwrite them.
-  const syncOverridesToSupabase = async (overrides) => {
-    const snapshot = JSON.stringify(overrides);
-    const ok = await setAppState('daily_overrides', snapshot);
+  // Send the days edited here to the cloud and tell App how it went. App uses
+  // that to know whether this browser now holds edits the cloud does not have
+  // yet, so a later cloud refresh cannot quietly overwrite them. Only the listed
+  // days are sent and merged into the cloud copy - uploading this browser's
+  // whole copy used to wipe days saved on other devices.
+  const syncOverridesToSupabase = async (dates, options) => {
+    const { ok, snapshot } = await pushDailyOverrides(dates, options);
     if (ok) console.log("☁️ Synced daily overrides to Supabase Cloud");
     else console.error("Failed to sync daily overrides to Supabase Cloud");
     onDailyOverridesSaved?.(snapshot, ok);
@@ -104,6 +108,14 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
   const [isSupabaseConnected, setIsSupabaseConnected] = useState(true);
   const [_apiLoading, setApiLoading] = useState(false);
   const [apiStatus, setApiStatus] = useState('');
+  // The date the most recent load was started for. Loads await the network, and
+  // a slow answer for a date the user has already left must not land on the
+  // date now on screen (and then be saved under it).
+  const latestLoadDateRef = useRef(null);
+  const isLatestLoad = (targetDate) => latestLoadDateRef.current === targetDate;
+  // A date whose saved report could not be read from the cloud. Saving or
+  // resetting it could overwrite a report someone else already saved.
+  const [cloudReadFailedDate, setCloudReadFailedDate] = useState(null);
 
   // Helper to generate realistic check-in times
   const generateRandomTime = (type) => {
@@ -301,6 +313,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
       }
 
       const data = await response.json();
+      if (!isLatestLoad(targetDate)) return;
 
       if (!data || data.length === 0) {
         setApiStatus(`⚠️ ไม่พบประวัติลงเวลาประจำวันที่ ${targetDate} บน Supabase`);
@@ -415,21 +428,26 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
       setAttendanceStatuses(newStatuses);
       setCheckInTimes(newTimes);
 
-      // Auto-save to daily overrides to sync with the stats and report pages
+      // Auto-save to daily overrides to sync with the stats and report pages.
+      // Not while the roster is a stand-in: statuses are keyed by employee id,
+      // and a day saved under the wrong ids shows up blank once the real
+      // roster arrives.
       const savedData = localStorage.getItem('attendance_dashboard_daily_overrides') || '{}';
-      try {
-        const overrides = JSON.parse(savedData);
-        overrides[targetDate] = {
-          statuses: newStatuses,
-          times: newTimes,
-          signeePersonnelHead,
-          signeePersonnelStaff,
-          signeeDirector
-        };
-        localStorage.setItem('attendance_dashboard_daily_overrides', JSON.stringify(overrides));
-        syncOverridesToSupabase(overrides);
-      } catch (e) {
-        console.error("Auto-save daily overrides failed:", e);
+      if (isRosterConfirmed()) {
+        try {
+          const overrides = JSON.parse(savedData);
+          overrides[targetDate] = {
+            statuses: newStatuses,
+            times: newTimes,
+            signeePersonnelHead,
+            signeePersonnelStaff,
+            signeeDirector
+          };
+          localStorage.setItem(OVERRIDES_KEY, JSON.stringify(overrides));
+          syncOverridesToSupabase([targetDate], { keepExisting: true });
+        } catch (e) {
+          console.error("Auto-save daily overrides failed:", e);
+        }
       }
 
       setApiStatus(`✅ ดึงข้อมูลสำเร็จ: โหลดประวัติพนักงานแล้ว ${checkInRows.length} รายการ`);
@@ -505,6 +523,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
   // always wins.
   const applyLeavesToStatuses = async (targetDate) => {
     const leaveMap = await fetchLeavesForDate(targetDate);
+    if (!isLatestLoad(targetDate)) return;
     if (leaveMap.size === 0) return;
 
     // Kept pure - React may run an updater more than once.
@@ -526,18 +545,26 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
     );
   };
 
-  // Load daily data: check local overrides first, otherwise fetch from Supabase
+  const showSavedDay = (entry) => {
+    setAttendanceStatuses(entry.statuses || {});
+    setCheckInTimes(entry.times || {});
+    if (entry.signeePersonnelHead) setSigneePersonnelHead(entry.signeePersonnelHead);
+    if (entry.signeePersonnelStaff) setSigneePersonnelStaff(entry.signeePersonnelStaff);
+    if (entry.signeeDirector) setSigneeDirector(entry.signeeDirector);
+  };
+
+  // Load daily data: this browser's saved copy first, then the cloud (the day
+  // may have been saved on another device this browser has not caught up with),
+  // and only then the raw scan data.
   const loadDailyData = async (targetDate) => {
-    const savedData = localStorage.getItem('attendance_dashboard_daily_overrides');
+    latestLoadDateRef.current = targetDate;
+    setCloudReadFailedDate(null);
+    const savedData = localStorage.getItem(OVERRIDES_KEY);
     if (savedData) {
       try {
         const overrides = JSON.parse(savedData);
         if (overrides[targetDate]) {
-          setAttendanceStatuses(overrides[targetDate].statuses || {});
-          setCheckInTimes(overrides[targetDate].times || {});
-          if (overrides[targetDate].signeePersonnelHead) setSigneePersonnelHead(overrides[targetDate].signeePersonnelHead);
-          if (overrides[targetDate].signeePersonnelStaff) setSigneePersonnelStaff(overrides[targetDate].signeePersonnelStaff);
-          if (overrides[targetDate].signeeDirector) setSigneeDirector(overrides[targetDate].signeeDirector);
+          showSavedDay(overrides[targetDate]);
           setApiStatus(`💾 โหลดข้อมูลที่ปรับปรุงและบันทึกไว้ในเครื่องประจำวันเรียบร้อยแล้ว`);
           await applyLeavesToStatuses(targetDate);
           return;
@@ -545,6 +572,32 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
       } catch (e) {
         console.error("Failed to parse daily overrides", e);
       }
+    }
+
+    const { ok: cloudReadOk, entry: cloudEntry } = await fetchCloudDay(targetDate);
+    if (!isLatestLoad(targetDate)) return;
+    if (!cloudReadOk) {
+      // Not knowing whether the day was saved is not the same as it not being
+      // saved: falling back to scan data here is how a saved report used to be
+      // replaced by raw scans.
+      setAttendanceStatuses({});
+      setCheckInTimes({});
+      setCloudReadFailedDate(targetDate);
+      setApiStatus(CLOUD_READ_FAILED_MSG);
+      return;
+    }
+    if (cloudEntry) {
+      try {
+        const overrides = JSON.parse(localStorage.getItem(OVERRIDES_KEY) || '{}');
+        overrides[targetDate] = cloudEntry;
+        localStorage.setItem(OVERRIDES_KEY, JSON.stringify(overrides));
+      } catch (e) {
+        console.warn('Could not keep the cloud copy of this day locally', e);
+      }
+      showSavedDay(cloudEntry);
+      setApiStatus(`☁️ โหลดรายงานที่บันทึกไว้ของวันนี้จากระบบคลาวด์เรียบร้อยแล้ว`);
+      await applyLeavesToStatuses(targetDate);
+      return;
     }
 
     // Fallback to fetch from Supabase
@@ -591,10 +644,20 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
 
   // Save manual overrides of daily statuses & times to LocalStorage and sync to Supabase
   const handleSaveDailyReport = async () => {
+    if (cloudReadFailedDate === rawDate) {
+      setApiStatus(CLOUD_READ_FAILED_MSG);
+      return;
+    }
     // Never let an empty screen overwrite a day that already has data - that can
     // only mean the roster has not finished loading yet.
     if (Object.keys(attendanceStatuses).length === 0) {
       setApiStatus('⚠️ ยังโหลดรายชื่อบุคลากรไม่เสร็จ กรุณารอสักครู่แล้วกดบันทึกอีกครั้ง');
+      return;
+    }
+    // Saved statuses are keyed by employee id. Until the real roster has come
+    // from the cloud, the ids on screen may not be the real ones.
+    if (!isRosterConfirmed()) {
+      setApiStatus('⚠️ ยังโหลดรายชื่อบุคลากรจากระบบคลาวด์ไม่สำเร็จ จึงยังบันทึกไม่ได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วรีเฟรชหน้า');
       return;
     }
 
@@ -609,14 +672,21 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
         signeePersonnelStaff,
         signeeDirector
       };
-      localStorage.setItem('attendance_dashboard_daily_overrides', JSON.stringify(overrides));
-      syncOverridesToSupabase(overrides);
-      setApiStatus(`✅ บันทึกรายงานประจำวันที่ ${formattedThaiDate} ลงในบราวเซอร์เรียบร้อยแล้ว!`);
+      localStorage.setItem(OVERRIDES_KEY, JSON.stringify(overrides));
     } catch (e) {
       console.error(e);
       alert('เกิดข้อผิดพลาดในการบันทึกข้อมูล');
       return;
     }
+
+    // Wait for the cloud: only a report that reached it is visible on other
+    // devices, and the user has to know when it did not.
+    setApiStatus('⏳ กำลังบันทึกรายงานขึ้นระบบคลาวด์...');
+    const reportInCloud = await syncOverridesToSupabase([rawDate]);
+    const notInCloudMsg = `⚠️ บันทึกรายงานวันที่ ${formattedThaiDate} ไว้ในเครื่องนี้แล้ว แต่ยังส่งขึ้นระบบคลาวด์ไม่สำเร็จ — เครื่องอื่นจะยังไม่เห็น ระบบจะส่งให้อัตโนมัติเมื่อกดบันทึกครั้งถัดไป`;
+    setApiStatus(reportInCloud
+      ? `✅ บันทึกรายงานประจำวันที่ ${formattedThaiDate} ขึ้นระบบคลาวด์เรียบร้อยแล้ว!`
+      : notInCloudMsg);
 
     // 2. Sync to Supabase attendance_logs
     //    NOTE: writes always go to the MAIN project. The user-configured Supabase
@@ -686,7 +756,9 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
             });
 
         if (res.ok) {
-          setApiStatus(`✅ บันทึกรายงานและซิงค์ข้อมูลลง Supabase สำเร็จ! (วันที่ ${formattedThaiDate})`);
+          setApiStatus(reportInCloud
+            ? `✅ บันทึกรายงานและซิงค์ข้อมูลลง Supabase สำเร็จ! (วันที่ ${formattedThaiDate})`
+            : notInCloudMsg);
         } else {
           const errMsg = await res.text();
           throw new Error(errMsg);
@@ -724,6 +796,12 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
 
   // Manual trigger Sync
   const handleManualSync = async () => {
+    // A day whose saved report could not be read: try reading it again first,
+    // rather than pulling scan data over it.
+    if (cloudReadFailedDate === rawDate) {
+      await loadDailyData(rawDate);
+      return;
+    }
     if (isSupabaseConnected) {
       await fetchSupabaseData(rawDate);
       await applyLeavesToStatuses(rawDate);
@@ -779,6 +857,10 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
 
   // Reset all employees to default (Present)
   const handleResetAll = () => {
+    if (cloudReadFailedDate === rawDate) {
+      setApiStatus(CLOUD_READ_FAILED_MSG);
+      return;
+    }
     if (window.confirm('ต้องการรีเซ็ตสถานะทุกคนของวันนี้ให้เป็น "มาปฏิบัติราชการปกติ" หรือไม่?')) {
       resetToPresent();
       
@@ -788,8 +870,8 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
         try {
           const overrides = JSON.parse(savedData);
           delete overrides[rawDate];
-          localStorage.setItem('attendance_dashboard_daily_overrides', JSON.stringify(overrides));
-          syncOverridesToSupabase(overrides);
+          localStorage.setItem(OVERRIDES_KEY, JSON.stringify(overrides));
+          syncOverridesToSupabase([rawDate]);
         } catch (e) {}
       }
       
