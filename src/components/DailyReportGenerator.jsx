@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { exportPdf } from '../utils/exportDocument.js';
 import { pushDailyOverrides, fetchCloudDay, OVERRIDES_KEY } from '../utils/dailyOverridesSync.js';
 import { isRosterConfirmed } from '../utils/rosterGuard.js';
+import { buildAttendanceLogRows } from '../utils/attendanceLogs.js';
 import { getSupabaseConfig, getMainSupabaseConfig } from '../config/supabaseConfig.js';
 
 // Helper to classify positions into the template categories
@@ -701,33 +702,18 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
         const key = mainCfg.key;
         const table = 'attendance_logs';
 
-        // Construct payload matching the main project's attendance_logs columns:
-        // employee_id (int), employee_name, work_date, check_time, check_type, status
-        const payload = employeesData
-          .filter(emp => (attendanceStatuses[emp.id] || 'absent') !== 'absent')
-          .map(emp => {
-            const status = attendanceStatuses[emp.id] || 'present';
-            let time = checkInTimes[emp.id] || '-';
-
-            if (time === '-' || !time.trim()) {
-              time = '00:00:00';
-            } else {
-              // Ensure format HH:mm:ss
-              const parts = time.split(':');
-              if (parts.length === 2) {
-                time = `${time}:00`;
-              }
-            }
-
-            return {
-              employee_id: emp.id,
-              employee_name: emp.name,
-              work_date: rawDate,
-              check_time: time,
-              check_type: 'check_in',
-              status
-            };
-          });
+        // Rows for the main project's attendance_logs (employee_id is an
+        // integer there). Anyone whose id is not a whole number is set aside and
+        // named below, instead of making Postgres reject the whole day.
+        const { rows: payload, skipped } = buildAttendanceLogRows({
+          employees: employeesData,
+          statuses: attendanceStatuses,
+          times: checkInTimes,
+          date: rawDate,
+        });
+        const skippedNote = skipped.length > 0
+          ? ` · ⚠️ ไม่ได้ส่งเวลาของ ${skipped.map(e => e.name).join(', ')} ขึ้น attendance_logs เพราะรหัสบุคลากรไม่ใช่ตัวเลข — ต้องแก้รหัสบุคลากรคนนี้`
+          : '';
 
         // Delete existing logs for this date first to avoid duplicates
         const delRes = await fetch(`${url}/rest/v1/${table}?work_date=eq.${rawDate}`, {
@@ -756,16 +742,20 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
             });
 
         if (res.ok) {
-          setApiStatus(reportInCloud
+          setApiStatus((reportInCloud
             ? `✅ บันทึกรายงานและซิงค์ข้อมูลลง Supabase สำเร็จ! (วันที่ ${formattedThaiDate})`
-            : notInCloudMsg);
+            : notInCloudMsg) + skippedNote);
         } else {
           const errMsg = await res.text();
           throw new Error(errMsg);
         }
       } catch (err) {
         console.error("Failed to sync daily report to Supabase", err);
-        setApiStatus(`⚠️ บันทึกในเครื่องแล้ว แต่ซิงค์ Supabase ล้มเหลว: ${err.message}`);
+        // Say what did land: the report itself may be in the cloud even though
+        // the attendance_logs copy failed.
+        setApiStatus(reportInCloud
+          ? `⚠️ บันทึกรายงานขึ้นระบบคลาวด์แล้ว แต่ส่งเวลาลงตาราง attendance_logs ไม่สำเร็จ: ${err.message}`
+          : `${notInCloudMsg} · ส่งเวลาลงตาราง attendance_logs ไม่สำเร็จ: ${err.message}`);
       }
     }
   };
