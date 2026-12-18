@@ -1,4 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { readRequestIdFromSearch, resolveRequestFocus, searchWithoutRequest } from '../utils/leaveDeepLink.js';
+import { buildNewLeaveRequestMessage, buildLeaveStatusMessage } from '../utils/telegramMessages.js';
+import { PUBLIC_APP_URL } from '../config/appConfig.js';
+import { readSession } from '../utils/authSession.js';
 import PrintableLeavePdf from './PrintableLeavePdf';
 import { uploadAttachment } from '../utils/cloudinaryUpload.js';
 import { useAuth } from '../context/AuthContext';
@@ -76,9 +80,8 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     if (currentUser?.role === 'admin') return 'admin';
     if (currentUser?.role === 'user') return 'requester';
     try {
-      const saved = sessionStorage.getItem('attendance_current_session');
-      if (saved) {
-        const u = JSON.parse(saved);
+      const u = readSession();
+      if (u) {
         if (u.role === 'user') return 'requester';
         if (u.role === 'director') return 'director';
         if (u.role === 'admin') return 'admin';
@@ -90,9 +93,8 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     if (currentUser?.role === 'director') return 'history';
     if (currentUser?.role === 'admin') return 'balances';
     try {
-      const saved = sessionStorage.getItem('attendance_current_session');
-      if (saved) {
-        const u = JSON.parse(saved);
+      const u = readSession();
+      if (u) {
         if (u.role === 'director') return 'history';
         if (u.role === 'admin') return 'balances';
       }
@@ -102,6 +104,10 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
 
   const [loading, setLoading] = useState(false);
   const [requests, setRequests] = useState([]);
+  // True once the list has been fetched from Supabase (or the fetch failed):
+  // before that `requests` may be this browser's cached copy, whose statuses
+  // can be out of date.
+  const [requestsFetched, setRequestsFetched] = useState(false);
   const [balances, setBalances] = useState({});
   const [activePrintRequest, setActivePrintRequest] = useState(null);
 
@@ -118,15 +124,14 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
   };
 
   // Telegram Config states
-  const [telegramToken, setTelegramToken] = useState('8647599232:AAGPfSI1h92Kd_Rqhwcza7qZZ-3-KP0yFrE');
-  const [telegramChatId, setTelegramChatId] = useState('-5598882879');
+  const [telegramToken, setTelegramToken] = useState(() => localStorage.getItem('leave_telegram_bot_token') || '');
+  const [telegramChatId, setTelegramChatId] = useState(() => localStorage.getItem('leave_telegram_chat_id') || '');
 
   // Form states
   const [selectedEmployeeId, setSelectedEmployeeId] = useState(() => {
     try {
-      const saved = sessionStorage.getItem('attendance_current_session');
-      if (saved) {
-        const u = JSON.parse(saved);
+      const u = readSession();
+      if (u) {
         if (u.role === 'user' && u.employeeId) return String(u.employeeId);
       }
     } catch {}
@@ -603,6 +608,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     } catch (e) {
       console.error("Failed to load Supabase leave requests", e);
     }
+    setRequestsFetched(true);
   };
 
   // REST API calls to Supabase for balances
@@ -907,49 +913,87 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     return 'sick';
   };
 
-  // Telegram Notifications API
-  const sendTelegramNotification = async (req) => {
-    if (!telegramToken || !telegramChatId) return;
-    const appUrl = `${window.location.origin}${window.location.pathname}?view=leave`;
-    const text =
-      `📬 <b>คำขออนุญาตลาออนไลน์ใหม่ — รออนุมัติ</b>\n` +
-      `👤 <b>ผู้ขอลา:</b> ${req.employee_name}\n` +
-      `💼 <b>ตำแหน่ง:</b> ${req.position}\n` +
-      `📝 <b>ประเภท:</b> ${req.leave_type}\n` +
-      `📅 <b>วันที่ลา:</b> ${formatDateThai(req.start_date)} ถึง ${formatDateThai(req.end_date)}\n` +
-      `⏱️ <b>รวม:</b> ${req.days} วันทำการ\n` +
-      `📌 <b>เหตุผล:</b> ${req.reason || '-'}\n` +
-      `📞 <b>เบอร์ติดต่อ:</b> ${req.phone || '-'}\n\n` +
-      `🔗 <b>กดลิ้งเพื่ออนุมัติ:</b> ${appUrl}`;
+  // ── Opening one request from the Telegram button (?view=leave&request=<id>) ──
+  const [focusRequestId, setFocusRequestId] = useState(() => readRequestIdFromSearch(window.location.search));
+  const [highlightRequestId, setHighlightRequestId] = useState(null);
+  const [focusNotice, setFocusNotice] = useState('');
+
+  useEffect(() => {
+    if (!focusRequestId) return;
+    // Decide on the fresh list only: the cached one may still call a request
+    // pending that the director has since approved.
+    if (supabaseConnected && !requestsFetched) return;
+    const onlyPending = role === 'director' || currentUser?.role === 'director';
+    const { state, request } = resolveRequestFocus(requests, focusRequestId, { onlyPending });
+    if (state === 'none' || state === 'waiting') return;
+    if (state === 'missing') {
+      // Keep the id: a later fetch may still bring the request in.
+      setFocusNotice('⚠️ ไม่พบคำขอลาจากลิงก์นี้ — อาจถูกยกเลิกหรือลบไปแล้ว');
+      return;
+    }
+    setActiveTab('history');
+    if (state === 'decided') {
+      const statusText = ({ approved: 'อนุมัติแล้ว', rejected: 'ไม่อนุมัติ', cancelled: 'ยกเลิกคำขอ' })[request.status] || request.status;
+      setFocusNotice(`ℹ️ คำขอลาของ ${request.employee_name} ได้รับการพิจารณาแล้ว (${statusText})`);
+    } else {
+      setFocusNotice('');
+      const id = String(request.id);
+      setHighlightRequestId(id);
+      setTimeout(() => {
+        const el = document.querySelector(`[data-request-id="${CSS.escape(id)}"]`);
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 400);
+    }
+    setFocusRequestId(null);
     try {
-      await fetch(`https://api.telegram.org/bot${telegramToken}/sendMessage`, {
+      window.history.replaceState(null, '', window.location.pathname + searchWithoutRequest(window.location.search));
+    } catch { /* address bar update is cosmetic */ }
+  }, [focusRequestId, requests, requestsFetched, supabaseConnected, role, currentUser]);
+
+  // Settings (bot token, chat id) can arrive from the cloud after this page
+  // mounted; pick them up so the settings form and notifications agree.
+  useEffect(() => {
+    const onRestored = () => {
+      setTelegramToken(localStorage.getItem('leave_telegram_bot_token') || '');
+      setTelegramChatId(localStorage.getItem('leave_telegram_chat_id') || '');
+    };
+    window.addEventListener('app-settings-restored', onRestored);
+    return () => window.removeEventListener('app-settings-restored', onRestored);
+  }, []);
+
+  // Telegram notifications. The token and chat id are read again at send time:
+  // they arrive from the cloud settings, possibly after this page has mounted,
+  // and a notification skipped for that reason used to vanish without a trace.
+  const getTelegramTarget = () => ({
+    token: (telegramToken || localStorage.getItem('leave_telegram_bot_token') || '').trim(),
+    chatId: (telegramChatId || localStorage.getItem('leave_telegram_chat_id') || '').trim(),
+  });
+
+  const postTelegram = async ({ text, reply_markup }) => {
+    const { token, chatId } = getTelegramTarget();
+    if (!token || !chatId) {
+      console.warn('Telegram notification not sent: bot token or chat id is not set');
+      return false;
+    }
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chat_id: telegramChatId, text, parse_mode: 'HTML' })
+        body: JSON.stringify({ chat_id: chatId, text, parse_mode: 'HTML', reply_markup })
       });
-    } catch (e) { console.error('Failed to send Telegram notification', e); }
+      if (!res.ok) console.error('Telegram notification rejected', res.status, await res.text());
+      return res.ok;
+    } catch (e) {
+      console.error('Failed to send Telegram notification', e);
+      return false;
+    }
   };
 
-  const sendStatusUpdateNotification = async (req) => {
-    if (!telegramToken || !telegramChatId) return;
-    const statusEmoji = req.status === 'approved' ? '✅ อนุมัติแล้ว' : '❌ ไม่อนุมัติ';
-    const appUrl = `${window.location.origin}${window.location.pathname}?view=leave`;
-    const text =
-      `🔔 <b>อัปเดตสถานะใบลาออนไลน์</b>\n` +
-      `👤 <b>บุคลากร:</b> ${req.employee_name}\n` +
-      `📝 <b>ประเภท:</b> ${req.leave_type}\n` +
-      `📅 <b>วันที่:</b> ${formatDateThai(req.start_date)} ถึง ${formatDateThai(req.end_date)}\n` +
-      `📊 <b>สถานะ:</b> ${statusEmoji}\n` +
-      `💬 <b>หมายเหตุ ผอ.:</b> ${req.director_comment || '-'}\n\n` +
-      `🔗 <a href="${appUrl}">เข้าระบบลาออนไลน์</a>`;
-    try {
-      await fetch(`https://api.telegram.org/bot${telegramToken}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chat_id: telegramChatId, text, parse_mode: 'HTML' })
-      });
-    } catch (e) { console.error('Failed to send status update notification', e); }
-  };
+  const sendTelegramNotification = (req) =>
+    postTelegram(buildNewLeaveRequestMessage(req, { appUrl: PUBLIC_APP_URL, formatDate: formatDateThai }));
+
+  const sendStatusUpdateNotification = (req) =>
+    postTelegram(buildLeaveStatusMessage(req, { appUrl: PUBLIC_APP_URL, formatDate: formatDateThai }));
 
   const handlePreviewForm = () => {
     setFormError('');
@@ -1095,6 +1139,9 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     };
 
     setLoading(true);
+    // The row as stored: in Supabase mode its id is assigned by the database,
+    // and the Telegram button links to that id.
+    let notifyItem = newRequest;
     try {
       if (supabaseConnected) {
         // Save request on Supabase — fallback: ถ้า column ไม่มีใน DB ให้ retry เฉพาะ column หลัก
@@ -1153,6 +1200,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
             savedItem = created[0];
           }
         } catch (_) {}
+        notifyItem = { ...newRequest, ...savedItem };
         // Optimistically add new leave request to state so it appears immediately
         setRequests(prev => [savedItem, ...prev.filter(r => r.id !== savedItem.id && r.id !== newRequest.id)]);
         await fetchSupabaseRequests();
@@ -1164,7 +1212,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
       }
 
       setFormSuccess('✅ ยื่นคำขอสำเร็จแล้ว! ระบบกำลังนำส่งเรื่องให้ผู้อำนวยการพิจารณา');
-      sendTelegramNotification(newRequest);
+      sendTelegramNotification(notifyItem);
 
       // Trigger Director Email Notification
       try {
@@ -2202,6 +2250,11 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
 
         return (
           <div className="animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            {focusNotice && (
+              <div role="status" style={{ padding: '10px 14px', borderRadius: '10px', background: 'rgba(245,158,11,0.10)', border: '1px solid rgba(245,158,11,0.35)', fontWeight: 600, fontSize: '0.88rem' }}>
+                {focusNotice}
+              </div>
+            )}
             {/* Header Bar */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
               <h3 style={{ fontSize: '1.2rem', fontWeight: 700, margin: 0 }}>
@@ -2306,8 +2359,9 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
                   return (
                     <div
                       key={req.id || req.created_at + idx}
+                      data-request-id={req.id}
                       className="glass-panel"
-                      style={{ padding: '16px', borderLeft: `3px solid ${typeColor}`, transition: 'transform 0.18s, box-shadow 0.18s' }}
+                      style={{ padding: '16px', borderLeft: `3px solid ${typeColor}`, transition: 'transform 0.18s, box-shadow 0.18s', ...(highlightRequestId && String(req.id) === highlightRequestId ? { outline: '3px solid var(--yellow, #f59e0b)', outlineOffset: '2px' } : {}) }}
                       onMouseEnter={e => { e.currentTarget.style.transform = 'translateY(-3px)'; e.currentTarget.style.boxShadow = '0 10px 28px rgba(0,0,0,0.25)'; }}
                       onMouseLeave={e => { e.currentTarget.style.transform = ''; e.currentTarget.style.boxShadow = ''; }}
                     >
@@ -2386,7 +2440,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
                       const si = getStatusInfo(req.status);
                       const typeColor = getTypeColor(req.leave_type);
                       return (
-                        <tr key={req.id || req.created_at + idx} style={{ borderBottom: '1px solid rgba(255,255,255,0.02)', verticalAlign: 'middle' }}>
+                        <tr key={req.id || req.created_at + idx} data-request-id={req.id} style={{ borderBottom: '1px solid rgba(255,255,255,0.02)', verticalAlign: 'middle', ...(highlightRequestId && String(req.id) === highlightRequestId ? { background: 'rgba(245,158,11,0.15)', outline: '2px solid var(--yellow, #f59e0b)' } : {}) }}>
                           <td data-label="วันที่ยื่น" style={{ padding: '10px', color: 'var(--text-muted)' }}>{formatDateThai(req.created_at)}</td>
                           <td data-label="ชื่อ - สกุล" style={{ padding: '10px', fontWeight: 600 }}>{req.employee_name}</td>
                           <td data-label="ประเภท" style={{ padding: '10px' }}><span style={{ color: typeColor, fontWeight: 700 }}>{formatLeaveType(req.leave_type)}</span></td>
