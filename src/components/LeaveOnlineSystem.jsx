@@ -926,13 +926,13 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     const onlyPending = role === 'director' || currentUser?.role === 'director';
     const { state, request } = resolveRequestFocus(requests, focusRequestId, { onlyPending });
     if (state === 'none' || state === 'waiting') return;
-    if (state === 'missing') {
-      // Keep the id: a later fetch may still bring the request in.
-      setFocusNotice('⚠️ ไม่พบคำขอลาจากลิงก์นี้ — อาจถูกยกเลิกหรือลบไปแล้ว');
-      return;
-    }
+    // Every outcome is shown on the list tab - an admin's page opens on the
+    // balances tab, where a note would go unseen. The list is the fresh one
+    // (see above), so "missing" is final too.
     setActiveTab('history');
-    if (state === 'decided') {
+    if (state === 'missing') {
+      setFocusNotice('⚠️ ไม่พบคำขอลาจากลิงก์นี้ — อาจถูกยกเลิกหรือลบไปแล้ว');
+    } else if (state === 'decided') {
       const statusText = ({ approved: 'อนุมัติแล้ว', rejected: 'ไม่อนุมัติ', cancelled: 'ยกเลิกคำขอ' })[request.status] || request.status;
       setFocusNotice(`ℹ️ คำขอลาของ ${request.employee_name} ได้รับการพิจารณาแล้ว (${statusText})`);
     } else {
