@@ -1,12 +1,12 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { getSupabaseConfig } from '../config/supabaseConfig.js';
+import { saveSession, readSession, clearSession, updateSession } from '../utils/authSession.js';
 
 // ── Default accounts (stored in localStorage on first run) ───────────────────
 // IMPORTANT: These are empty by default for security. Add users via UserManagement.
 const DEFAULT_USERS = [];
 
 const USERS_STORAGE_KEY = 'attendance_users_db';
-const SESSION_STORAGE_KEY = 'attendance_current_session';
 
 const normalizeUser = (user) => {
   const idNumber = Number(user?.id);
@@ -239,9 +239,9 @@ export const AuthProvider = ({ children }) => {
   // Restore session on reload from cache instantly
   useEffect(() => {
     try {
-      const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
-      if (raw) {
-        const session = JSON.parse(raw);
+      // This tab's login, or one remembered on this device (see authSession.js).
+      const session = readSession();
+      if (session) {
         const freshUsers = loadUsers();
         const found = freshUsers.find(u => u.id === session.id && u.username === session.username);
         if (found) setCurrentUser({ ...found });
@@ -272,20 +272,15 @@ export const AuthProvider = ({ children }) => {
             setUsers(mapped);
 
             // Sync current user session
-            const sessionRaw = sessionStorage.getItem(SESSION_STORAGE_KEY);
-            if (sessionRaw) {
-              const session = JSON.parse(sessionRaw);
+            const session = readSession();
+            if (session) {
               const found = mapped.find(u => u.id === session.id);
               if (found) {
                 setCurrentUser(found);
-                try {
-                  sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(found));
-                } catch (e) {}
+                updateSession(found); // stored without the password
               } else {
                 setCurrentUser(null);
-                try {
-                  sessionStorage.removeItem(SESSION_STORAGE_KEY);
-                } catch (e) {}
+                clearSession();
               }
             }
           } else {
@@ -318,7 +313,8 @@ export const AuthProvider = ({ children }) => {
     fetchUsers();
   }, []);
 
-  const login = async (username, password) => {
+  // `remember`: keep this login on the device (see authSession.js).
+  const login = async (username, password, { remember = false } = {}) => {
     setAuthError('');
     let freshUsers = loadUsers();
     
@@ -362,15 +358,13 @@ export const AuthProvider = ({ children }) => {
     }
     const { password: _pw, ...safeUser } = found;
     setCurrentUser(safeUser);
-    try {
-      sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(safeUser));
-    } catch (e) {}
+    saveSession(safeUser, { remember });
     return true;
   };
 
   const logout = () => {
     setCurrentUser(null);
-    sessionStorage.removeItem(SESSION_STORAGE_KEY);
+    clearSession();
   };
 
   // Admin: update users list
@@ -403,9 +397,7 @@ export const AuthProvider = ({ children }) => {
       const updatedUser = updatedUsers.find(u => u.id === userId);
       const { password: _pw, ...safeUser } = updatedUser;
       setCurrentUser(safeUser);
-      try {
-        sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(safeUser));
-      } catch (e) {}
+      updateSession(safeUser);
     }
     await syncToSupabase(oldUsers, updatedUsers);
   };

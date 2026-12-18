@@ -8,6 +8,8 @@ const LoginPage = () => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
+  // Off by default: on a shared computer the next person would be logged in.
+  const [remember, setRemember] = useState(false);
   const [loading, setLoading] = useState(false);
   const [shake, setShake] = useState(false);
   // Re-render when the logo is restored from the cloud so it appears without reload.
@@ -23,7 +25,7 @@ const LoginPage = () => {
     setLoading(true);
     // tiny delay for UX
     await new Promise(r => setTimeout(r, 400));
-    const ok = await login(username, password);
+    const ok = await login(username, password, { remember });
     setLoading(false);
     if (!ok) {
       setShake(true);
@@ -149,6 +151,16 @@ const LoginPage = () => {
               </button>
             </div>
           </div>
+
+          <label style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: '-4px 0 16px', fontSize: '0.82rem', color: 'var(--text-muted)', cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={remember}
+              onChange={e => setRemember(e.target.checked)}
+              style={{ width: '16px', height: '16px', accentColor: 'var(--primary)' }}
+            />
+            จดจำการเข้าสู่ระบบบนเครื่องนี้ (กดลิงก์จาก Telegram แล้วเข้าได้เลย — ไม่ควรติ๊กบนเครื่องที่ใช้ร่วมกัน)
+          </label>
 
           <button
             type="submit"

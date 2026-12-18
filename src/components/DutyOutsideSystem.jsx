@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { readSession } from '../utils/authSession.js';
 import PrintableDutyPdf from './PrintableDutyPdf';
 import { useAuth } from '../context/AuthContext';
 import { getSupabaseConfig } from '../config/supabaseConfig.js';
@@ -348,9 +349,8 @@ const DutyOutsideSystem = ({ employeesData, setEmployeesData }) => {
   // ── Role & Tab ──────────────────────────────────────────────────────────
   const [role, setRole] = useState(() => {
     try {
-      const saved = sessionStorage.getItem('attendance_current_session');
-      if (saved) {
-        const u = JSON.parse(saved);
+      const u = readSession();
+      if (u) {
         if (u.role === 'user') return 'requester';
         if (u.role === 'director') return 'director';
       }
@@ -359,8 +359,8 @@ const DutyOutsideSystem = ({ employeesData, setEmployeesData }) => {
   });
   const [activeTab, setActiveTab] = useState(() => {
     try {
-      const saved = sessionStorage.getItem('attendance_current_session');
-      if (saved && JSON.parse(saved).role === 'director') return 'pending_review';
+      const saved = readSession();
+      if (saved && saved.role === 'director') return 'pending_review';
     } catch {}
     return 'my_dashboard';
   });
@@ -385,15 +385,14 @@ const DutyOutsideSystem = ({ employeesData, setEmployeesData }) => {
   const [supabaseConnected, setSupabaseConnected] = useState(false);
 
   // ── Telegram ────────────────────────────────────────────────────────────
-  const [telegramToken, setTelegramToken] = useState('8647599232:AAGPfSI1h92Kd_Rqhwcza7qZZ-3-KP0yFrE');
-  const [telegramChatId, setTelegramChatId] = useState('-5598882879');
+  const [telegramToken, setTelegramToken] = useState(() => localStorage.getItem('leave_telegram_bot_token') || '');
+  const [telegramChatId, setTelegramChatId] = useState(() => localStorage.getItem('leave_telegram_chat_id') || '');
 
   // ── Form ────────────────────────────────────────────────────────────────
   const [selectedEmployeeId, setSelectedEmployeeId] = useState(() => {
     try {
-      const saved = sessionStorage.getItem('attendance_current_session');
-      if (saved) {
-        const u = JSON.parse(saved);
+      const u = readSession();
+      if (u) {
         if (u.role === 'user' && u.employeeId) return String(u.employeeId);
       }
     } catch {}
