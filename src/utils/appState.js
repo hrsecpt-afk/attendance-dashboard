@@ -221,22 +221,30 @@ export async function setAppState(key, value) {
       const firstError = await res.text().catch(() => '');
       console.error(`setAppState(${key}) upsert failed: HTTP ${res.status}. ${firstError}`);
 
+      // Ask for the updated rows back: a PATCH that matches no row succeeds
+      // all the same, and treating that as saved lost writes for keys that did
+      // not exist yet (a leave signature being the first of its kind).
       res = await fetch(`${cfg.url}/rest/v1/app_state?key=eq.${encodedKey}`, {
         method: 'PATCH',
         headers: {
           ...headers,
-          Prefer: 'return=minimal',
+          Prefer: 'return=representation',
         },
         body: JSON.stringify({ value, ...stamp() }),
       });
 
       if (res.ok) {
-        cache.delete(key);
-        return true;
+        const updated = await res.json().catch(() => []);
+        if (Array.isArray(updated) && updated.length > 0) {
+          cache.delete(key);
+          return true;
+        }
       }
 
-      const patchError = await res.text().catch(() => '');
-      console.error(`setAppState(${key}) patch failed: HTTP ${res.status}. ${patchError}`);
+      if (!res.ok) {
+        const patchError = await res.text().catch(() => '');
+        console.error(`setAppState(${key}) patch failed: HTTP ${res.status}. ${patchError}`);
+      }
 
       res = await fetch(`${cfg.url}/rest/v1/app_state`, {
         method: 'POST',

@@ -1,10 +1,22 @@
 import React, { useEffect, useState } from 'react';
+import { getAppState } from '../utils/appState.js';
+import { signatureStateKey, parseSignatureRecord } from '../utils/leaveSignature.js';
 import { createPortal } from 'react-dom';
 import { getSupabaseConfig } from '../config/supabaseConfig.js';
 import html2pdf from 'html2pdf.js';
 
 const PrintableLeavePdf = ({ request, onClose }) => {
   const [mobilePreviewScale, setMobilePreviewScale] = useState(1);
+  // The director's signature for this request, loaded only when its form is opened.
+  const [signatureRecord, setSignatureRecord] = useState(null);
+  useEffect(() => {
+    if (!request?.id) return undefined;
+    let alive = true;
+    getAppState(signatureStateKey(request.id))
+      .then(value => { if (alive) setSignatureRecord(parseSignatureRecord(value)); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [request?.id]);
   const [mounted, setMounted] = useState(false);
   const [showAttachment, setShowAttachment] = useState(false);
 
@@ -115,10 +127,14 @@ const PrintableLeavePdf = ({ request, onClose }) => {
     .replace(/\[TOKEN:.*?\]/g, '')
     .trim();
 
-  // Parse director feedback, signature and timestamp
+  // Parse director feedback, signature and timestamp. The signature drawn when
+  // the director decided is its own record (see leaveSignature.js), shown only
+  // for the decision it was drawn for; [SIGNATURE:]/[SIGNED_AT:] in the comment
+  // remain readable for anything stored that way.
   const rawComment = request.director_comment || '';
-  const signatureImg = rawComment.match(/\[SIGNATURE:(.*?)\]/)?.[1] || null;
-  const signedAt = rawComment.match(/\[SIGNED_AT:(.*?)\]/)?.[1] || null;
+  const signatureForThisDecision = signatureRecord && signatureRecord.status === request.status ? signatureRecord : null;
+  const signatureImg = signatureForThisDecision?.image || rawComment.match(/\[SIGNATURE:(.*?)\]/)?.[1] || null;
+  const signedAt = signatureForThisDecision?.signedAt || rawComment.match(/\[SIGNED_AT:(.*?)\]/)?.[1] || null;
   const cleanComment = rawComment
     .replace(/\[SIGNATURE:.*?\]/g, '')
     .replace(/\[SIGNED_AT:.*?\]/g, '')
