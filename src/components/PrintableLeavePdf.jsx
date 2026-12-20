@@ -1,20 +1,25 @@
 import React, { useEffect, useState } from 'react';
 import { getAppState } from '../utils/appState.js';
 import { signatureStateKey, parseSignatureRecord } from '../utils/leaveSignature.js';
+import { extractApplicantEmail, sendApprovedLeaveEmail } from '../utils/approvedLeaveEmail.js';
 import { createPortal } from 'react-dom';
 import { getSupabaseConfig } from '../config/supabaseConfig.js';
 import html2pdf from 'html2pdf.js';
 
-const PrintableLeavePdf = ({ request, onClose }) => {
+// autoSendEmail: right after the director signs an approval, email this form
+// to the requester once it has rendered (with the signature in it).
+const PrintableLeavePdf = ({ request, onClose, autoSendEmail = false, emailScriptUrl = '' }) => {
   const [mobilePreviewScale, setMobilePreviewScale] = useState(1);
   // The director's signature for this request, loaded only when its form is opened.
   const [signatureRecord, setSignatureRecord] = useState(null);
+  const [signatureChecked, setSignatureChecked] = useState(false);
   useEffect(() => {
     if (!request?.id) return undefined;
     let alive = true;
     getAppState(signatureStateKey(request.id))
       .then(value => { if (alive) setSignatureRecord(parseSignatureRecord(value)); })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => { if (alive) setSignatureChecked(true); });
     return () => { alive = false; };
   }, [request?.id]);
   const [mounted, setMounted] = useState(false);
@@ -172,23 +177,66 @@ const PrintableLeavePdf = ({ request, onClose }) => {
 
   const [downloadingPdf, setDownloadingPdf] = useState(false);
 
+  const pdfFilename = () => {
+    const cleanEmpName = (request.employee_name || 'ใบลา').replace(/\s+/g, '_');
+    const cleanType = (request.leave_type || 'ขอลา').replace(/\s+/g, '_');
+    return `${cleanType}_${cleanEmpName}_${request.start_date || 'doc'}.pdf`;
+  };
+  const pdfOptions = (filename) => ({
+    margin: 0,
+    filename,
+    image: { type: 'jpeg', quality: 0.98 },
+    html2canvas: { scale: 2, useCORS: true, letterRendering: true, backgroundColor: '#ffffff', windowWidth: 794 },
+    jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
+  });
+
+  // ── Emailing the approved form to the requester ──
+  const applicantEmail = extractApplicantEmail(request.reason);
+  const canEmail = request.status === 'approved' && Boolean(applicantEmail) && Boolean(emailScriptUrl);
+  const [emailStatus, setEmailStatus] = useState(null); // { state: 'sending' | 'sent' | 'failed', ... }
+  const autoEmailStartedRef = React.useRef(false);
+  const EMAIL_ERRORS = {
+    not_configured: 'ยังไม่ได้ตั้งค่าลิงก์สคริปต์ส่งอีเมล',
+    network: 'เชื่อมต่อสคริปต์ส่งอีเมลไม่ได้',
+    not_approved: 'ใบลานี้ยังไม่ได้รับการอนุมัติในฐานข้อมูล',
+    no_email: 'ผู้ขอไม่ได้กรอกอีเมลไว้',
+    send_limit: 'ส่งอีเมลใบลานี้ครบจำนวนครั้งที่กำหนดแล้ว',
+    script_error: 'สคริปต์ส่งอีเมลทำงานผิดพลาด',
+    bad_request: 'ข้อมูลที่ส่งไม่ครบ',
+  };
+
+  const handleSendEmail = async () => {
+    const element = document.getElementById('print-area');
+    if (!element || !canEmail) return;
+    setEmailStatus({ state: 'sending' });
+    try {
+      const filename = pdfFilename();
+      const pdfDataUri = await html2pdf().set(pdfOptions(filename)).from(element).outputPdf('datauristring');
+      const res = await sendApprovedLeaveEmail({ scriptUrl: emailScriptUrl, requestId: request.id, filename, pdfDataUri });
+      setEmailStatus(res.ok ? { state: 'sent', to: res.sentTo } : { state: 'failed', error: res.error });
+    } catch (err) {
+      console.error('Failed to build the PDF for email', err);
+      setEmailStatus({ state: 'failed', error: 'pdf' });
+    }
+  };
+
+  useEffect(() => {
+    if (!autoSendEmail || autoEmailStartedRef.current || !mounted || !signatureChecked || !canEmail) return undefined;
+    autoEmailStartedRef.current = true;
+    // Give the signature image a moment to paint before the page is captured.
+    const timer = setTimeout(handleSendEmail, 700);
+    return () => clearTimeout(timer);
+  }, [autoSendEmail, mounted, signatureChecked, canEmail]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const handleDownloadPdf = async () => {
     const element = document.getElementById('print-area');
     if (!element) return;
     setDownloadingPdf(true);
-    const cleanEmpName = (request.employee_name || 'ใบลา').replace(/\s+/g, '_');
-    const cleanType = (request.leave_type || 'ขอลา').replace(/\s+/g, '_');
-    const filename = `${cleanType}_${cleanEmpName}_${request.start_date || 'doc'}.pdf`;
+    const filename = pdfFilename();
 
     try {
       await html2pdf()
-        .set({
-          margin: 0,
-          filename: filename,
-          image: { type: 'jpeg', quality: 0.98 },
-          html2canvas: { scale: 2, useCORS: true, letterRendering: true, backgroundColor: '#ffffff', windowWidth: 794 },
-          jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
-        })
+        .set(pdfOptions(filename))
         .from(element)
         .save();
     } catch (err) {
@@ -217,6 +265,24 @@ const PrintableLeavePdf = ({ request, onClose }) => {
         alignItems: 'center'
       }}>
         <span style={{ color: '#fff', fontSize: '0.85rem', fontWeight: 600 }}>👁️ ตัวอย่างใบลาขออนุมัติออนไลน์</span>
+        {canEmail && (
+          <button
+            onClick={handleSendEmail}
+            disabled={emailStatus?.state === 'sending'}
+            style={{ padding: '8px 16px', background: '#f59e0b', border: 'none', color: '#111', borderRadius: '8px', cursor: emailStatus?.state === 'sending' ? 'not-allowed' : 'pointer', fontWeight: 'bold', fontSize: '0.8rem' }}
+          >
+            {emailStatus?.state === 'sending' ? '⏳ กำลังส่งอีเมล...' : emailStatus?.state === 'sent' ? '📧 ส่งอีกครั้ง' : '📧 ส่งใบลาทางอีเมล'}
+          </button>
+        )}
+        {emailStatus?.state === 'sent' && (
+          <span role="status" style={{ color: '#34d399', fontSize: '0.8rem', fontWeight: 700 }}>✅ ส่งใบลาไปที่อีเมลผู้ขอแล้ว ({emailStatus.to})</span>
+        )}
+        {emailStatus?.state === 'failed' && (
+          <span role="alert" style={{ color: '#fca5a5', fontSize: '0.8rem', fontWeight: 700 }}>⚠️ ส่งอีเมลไม่สำเร็จ: {EMAIL_ERRORS[emailStatus.error] || 'สร้างไฟล์ PDF ไม่สำเร็จ'}</span>
+        )}
+        {autoSendEmail && request.status === 'approved' && !applicantEmail && (
+          <span style={{ color: '#fcd34d', fontSize: '0.8rem', fontWeight: 700 }}>ℹ️ ผู้ขอไม่ได้กรอกอีเมลไว้ จึงไม่ได้ส่งอีเมล</span>
+        )}
         <button
           onClick={handleDownloadPdf}
           disabled={downloadingPdf}
