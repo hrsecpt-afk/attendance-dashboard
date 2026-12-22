@@ -5,6 +5,7 @@ import { extractApplicantEmail, sendApprovedLeaveEmail } from '../utils/approved
 import { createPortal } from 'react-dom';
 import { getSupabaseConfig } from '../config/supabaseConfig.js';
 import { fiscalYearOf } from '../utils/fiscalYear.js';
+import { cleanLeaveReason, lastLeaveOf } from '../utils/leaveReason.js';
 import { FORM_FONT_FAMILY, saveFormPdf, formPdfDataUri } from '../utils/formPdf.js';
 
 // autoSendEmail: right after the director signs an approval, email this form
@@ -120,19 +121,16 @@ const PrintableLeavePdf = ({ request, onClose, autoSendEmail = false, emailScrip
   const leaveFiscalYear = fiscalYearOf(request.start_date);
   const endDateThai = parseDateThaiParts(request.end_date);
   
-  const lastStartThai = parseDateThaiParts(request.last_leave_start_date);
-  const lastEndThai = parseDateThaiParts(request.last_leave_end_date);
+  const lastLeave = lastLeaveOf(request);
+  const lastStartThai = parseDateThaiParts(lastLeave.start);
+  const lastEndThai = parseDateThaiParts(lastLeave.end);
 
   const isVacation = Boolean(request.leave_type?.includes('พักผ่อน'));
   const isSick = Boolean(request.leave_type?.includes('ป่วย'));
   const isPersonal = Boolean(request.leave_type?.includes('กิจ'));
   const isMaternity = Boolean(request.leave_type?.includes('คลอด'));
 
-  // Strip token and email from reason before displaying on the official form
-  const cleanReason = (request.reason || '')
-    .replace(/\[EMAIL:.*?\]/g, '')
-    .replace(/\[TOKEN:.*?\]/g, '')
-    .trim();
+  const cleanReason = cleanLeaveReason(request.reason);
 
   // Parse director feedback, signature and timestamp. The signature drawn when
   // the director decided is its own record (see leaveSignature.js), shown only
@@ -150,19 +148,19 @@ const PrintableLeavePdf = ({ request, onClose, autoSendEmail = false, emailScrip
   const signedDateThai = signedAt ? parseDateThaiParts(signedAt) : { day: '.......', month: '................', year: '.......' };
 
   // Calculate statistics for the table
-  const isLastSick = Boolean(request.last_leave_type?.includes('ป่วย'));
-  const isLastPersonal = Boolean(request.last_leave_type?.includes('กิจ'));
-  const isLastMaternity = Boolean(request.last_leave_type?.includes('คลอด'));
+  const isLastSick = Boolean(lastLeave.type?.includes('ป่วย'));
+  const isLastPersonal = Boolean(lastLeave.type?.includes('กิจ'));
+  const isLastMaternity = Boolean(lastLeave.type?.includes('คลอด'));
 
-  const pastSick = parseFloat(isLastSick ? request.last_leave_days || 0 : 0);
+  const pastSick = parseFloat(isLastSick ? lastLeave.days || 0 : 0);
   const currentSick = isSick ? parseFloat(request.days || 0) : 0;
   const totalSick = (isSick ? currentSick : 0) + pastSick;
 
-  const pastPersonal = parseFloat(isLastPersonal ? request.last_leave_days || 0 : 0);
+  const pastPersonal = parseFloat(isLastPersonal ? lastLeave.days || 0 : 0);
   const currentPersonal = isPersonal ? parseFloat(request.days || 0) : 0;
   const totalPersonal = currentPersonal + pastPersonal;
 
-  const pastMaternity = parseFloat(isLastMaternity ? request.last_leave_days || 0 : 0);
+  const pastMaternity = parseFloat(isLastMaternity ? lastLeave.days || 0 : 0);
   const currentMaternity = isMaternity ? parseFloat(request.days || 0) : 0;
   const totalMaternity = currentMaternity + pastMaternity;
 
@@ -508,7 +506,7 @@ const PrintableLeavePdf = ({ request, onClose, autoSendEmail = false, emailScrip
             </div>
 
             <div style={{ marginBottom: '4px' }}>
-              มีกำหนด <span style={{ borderBottom: '1px dotted #000', padding: '0 8px', fontWeight: 'bold' }}>{request.last_leave_days || '-'}</span> วัน 
+              มีกำหนด <span style={{ borderBottom: '1px dotted #000', padding: '0 8px', fontWeight: 'bold' }}>{lastLeave.days || '-'}</span> วัน 
               ในระหว่างลาจะติดต่อข้าพเจ้าได้ที่ <span style={{ borderBottom: '1px dotted #000', padding: '0 6px' }}>{request.address || '-'}</span>
             </div>
 

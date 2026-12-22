@@ -15,7 +15,8 @@
 //     on public.app_state for all using (true) with check (true);
 //
 // Keys in use: 'employees_data', 'daily_overrides', 'app_settings', 'app_logo',
-// 'leave_quotas', 'removed_employees', and one 'leave_signature:<id>' per decision.
+// 'leave_quotas', 'removed_employees', one 'leave_signature:<id>' per decision
+// and one 'notif_read:<user id>' per account.
 //
 // IMPORTANT: the app talks to TWO Supabase projects. The `app_state` table
 // lives in the MAIN project (obxgfqztkbmoqyicjjuk). The other project

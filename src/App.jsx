@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { restoreSettingsFromCloud } from './utils/cloudSettings.js';
 import { getAppState, readAppStateForUpdate } from './utils/appState.js';
 import { currentFiscalYear, fiscalYearOptions } from './utils/fiscalYear.js';
+import { fetchApprovedDuties, dutyTrips, tripTotals, hoursToDays } from './utils/dutyTrips.js';
 import { addEmployeeToRoster, removeEmployeeFromRoster } from './utils/rosterEdits.js';
 import { loadRemoved, removedNameKeys } from './utils/removedEmployees.js';
 import { writeRosterToCloud, markRosterConfirmed, decideRosterLoad, rosterEditBlockedReason } from './utils/rosterGuard.js';
@@ -1129,14 +1130,29 @@ function App() {
     return { fiscalYear: String(fiscalYear), monthKey: monthKeys[month - 1] };
   };
 
+  // Approved trips out of the workplace, for the admin's statistics. Read again
+  // when moving between views, at most once a minute.
+  const [approvedDuties, setApprovedDuties] = useState([]);
+  const dutiesReadAtRef = useRef(0);
+  useEffect(() => {
+    if (currentUser?.role !== 'admin' || Date.now() - dutiesReadAtRef.current < 60000) return;
+    dutiesReadAtRef.current = Date.now();
+    fetchApprovedDuties().then(setApprovedDuties).catch(e => {
+      dutiesReadAtRef.current = 0;
+      console.error('Failed to load approved duty requests', e);
+    });
+  }, [currentUser, activeView]);
+
   // Computes employee data overridden with daily logs from localStorage
   const overriddenEmployeesData = useMemo(() => {
     const cloned = JSON.parse(JSON.stringify(employeesData));
     const savedOverrides = localStorage.getItem('attendance_dashboard_daily_overrides');
     const agg = {};
+    let dailyReports = {};
     
     if (savedOverrides) try {
       const overrides = JSON.parse(savedOverrides);
+      dailyReports = overrides;
       
       Object.entries(overrides).forEach(([dateStr, dayData]) => {
         const details = getDateDetails(dateStr);
@@ -1182,6 +1198,15 @@ function App() {
       console.error("Failed to parse daily overrides in App level", e);
     }
 
+    // Trips are hours out of a normal working day, on top of the days the
+    // daily report has as ไปราชการ.
+    const tripsByMonth = tripTotals(
+      dutyTrips({ employees: cloned, duties: approvedDuties, dailyReports })
+        .map(trip => ({ ...trip, when: getDateDetails(trip.date) }))
+        .filter(trip => trip.when?.fiscalYear === String(selectedYear)),
+      trip => `${trip.employeeId}:${trip.when.monthKey}`
+    );
+
     cloned.forEach(emp => {
       const empAgg = agg[emp.id];
       if (empAgg) {
@@ -1210,6 +1235,18 @@ function App() {
           emp.leaves[monthKey].outOfArea = { ...emp.leaves[monthKey].outOfArea, count: stats.work, days: stats.work };
         });
       }
+
+      MONTHS_LIST.forEach(({ key: monthKey }) => {
+        const trips = tripsByMonth[`${emp.id}:${monthKey}`];
+        if (!trips || emp.manualMonthlyEdits?.[monthKey]) return;
+        const month = (emp.leaves[monthKey] ||= createEmptyLeave(30));
+        const away = month.outOfArea || { count: 0, hours: 0, days: 0 };
+        month.outOfArea = {
+          count: away.count + trips.count,
+          hours: parseFloat(((away.hours || 0) + trips.hours).toFixed(1)),
+          days: parseFloat((away.days + hoursToDays(trips.hours)).toFixed(1))
+        };
+      });
 
       Object.entries(manualMonthlyOverrides).forEach(([key, override]) => {
         const [year, monthKey, empId] = key.split(':');
@@ -1253,6 +1290,7 @@ function App() {
           all.maternity.count += mObj.maternity?.count || 0;
           all.outOfArea.count += mObj.outOfArea?.count || 0;
           all.outOfArea.days += mObj.outOfArea?.days || 0;
+          all.outOfArea.hours += mObj.outOfArea?.hours || 0;
         }
       });
         
@@ -1265,12 +1303,12 @@ function App() {
         maternity: { count: all.maternity.count, days: all.maternity.days },
         late: { count: all.late.count, days: all.late.count },
         work: { count: all.work.count, days: all.work.days },
-        outOfArea: { count: all.outOfArea.count, hours: emp.leaves.all?.outOfArea?.hours ?? 0, days: all.outOfArea.days }
+        outOfArea: { count: all.outOfArea.count, hours: parseFloat(all.outOfArea.hours.toFixed(1)), days: parseFloat(all.outOfArea.days.toFixed(1)) }
       };
     });
 
     return cloned;
-  }, [employeesData, selectedYear, activeView, overridesVersion, manualMonthlyOverrides]);
+  }, [employeesData, selectedYear, activeView, overridesVersion, manualMonthlyOverrides, approvedDuties]);
 
   // Build flat "display" dataset for current active month
   const displayData = overriddenEmployeesData.map(emp => ({
@@ -1840,11 +1878,12 @@ function App() {
           employeesData={overriddenEmployeesData}
           selectedYear={selectedYear}
           onDailyOverridesSaved={handleDailyOverridesSaved}
+          approvedDuties={approvedDuties}
         />
       ) : activeView === VIEWS.LEAVE_SYSTEM ? (
         <LeaveOnlineSystem employeesData={employeesData} setEmployeesData={setEmployeesData} />
       ) : activeView === VIEWS.OUT_OF_OFFICE ? (
-        <DutyOutsideSystem employeesData={employeesData} setEmployeesData={setEmployeesData} />
+        <DutyOutsideSystem employeesData={employeesData} />
       ) : activeView === VIEWS.PERSONNEL ? (
         <PersonnelManager employeesData={employeesData} setEmployeesData={setEmployeesData} />
       ) : (

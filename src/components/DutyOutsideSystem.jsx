@@ -4,6 +4,7 @@ import PrintableDutyPdf from './PrintableDutyPdf';
 import { useAuth } from '../context/AuthContext';
 import { getSupabaseConfig } from '../config/supabaseConfig.js';
 import { canManageRequest } from '../utils/requestOwner.js';
+import { cleanNameForMatch } from '../utils/nameMatch.js';
 
 const safeConfirm = (msg) => {
   if (window.navigator.webdriver) return true;
@@ -339,7 +340,7 @@ const labelStyle = {
 };
 
 // ══════════════════════════════════════════════════════════════════════════
-const DutyOutsideSystem = ({ employeesData, setEmployeesData }) => {
+const DutyOutsideSystem = ({ employeesData }) => {
   const { currentUser } = useAuth();
   // ── Role & Tab ──────────────────────────────────────────────────────────
   const [role, setRole] = useState(() => {
@@ -429,6 +430,7 @@ const DutyOutsideSystem = ({ employeesData, setEmployeesData }) => {
   const [province, setProvince] = useState('');
   const [objective, setObjective] = useState('');
   const [companions, setCompanions] = useState('');
+  const [editingRequest, setEditingRequest] = useState(null); // a returned request being corrected
   const [formError, setFormError] = useState('');
   const [formSuccess, setFormSuccess] = useState('');
 
@@ -618,31 +620,30 @@ const DutyOutsideSystem = ({ employeesData, setEmployeesData }) => {
     } catch {}
   };
 
-  // ── Stats sync ──────────────────────────────────────────────────────────
-  const syncStatsLocally = (empId, hours, dateStr) => {
-    if (!dateStr || isNaN(hours)) return;
-    const monthIdx = new Date(dateStr).getMonth();
-    const mKeys = ['january','february','march','april','may','june','july','august','september','october','november','december'];
-    const mKey = mKeys[monthIdx];
-    setEmployeesData(prev => prev.map(emp => {
-      if (emp.id !== empId) return emp;
-      const e = { ...emp };
-      if (e.leaves?.[mKey]) {
-        if (!e.leaves[mKey].outOfArea) e.leaves[mKey].outOfArea = { count: 0, hours: 0, days: 0 };
-        e.leaves[mKey].outOfArea.count += 1;
-        e.leaves[mKey].outOfArea.hours += parseFloat(hours);
-        e.leaves[mKey].outOfArea.days = parseFloat((e.leaves[mKey].outOfArea.days + hours / 8).toFixed(1));
-      }
-      return e;
-    }));
-  };
-
   // ── Form helpers ────────────────────────────────────────────────────────
   const resetForm = () => {
     setDestination(''); setObjective(''); setPhone(''); setEmail('');
     setTimeOut(''); setTimeIn(''); setOtherDutyType(''); setCompanions('');
-    setDepartment(''); setDutyDate(''); setSelectedEmployeeId('');
+    setDepartment(''); setDutyDate(''); setProvince(''); setEditingRequest(null);
+    // A teacher's own name stays: it is only filled in once, at login.
+    if (currentUser?.role !== 'user') setSelectedEmployeeId('');
     setDutyType('ไปราชการ'); setFormError(''); setFormSuccess('');
+  };
+
+  // Open a request the director sent back in the form, to correct and resend.
+  const startEditing = (req) => {
+    const emp = employeesData.find(e => cleanNameForMatch(e.name) === cleanNameForMatch(req.employee_name));
+    const other = /^อื่น ๆ \((.*)\)$/.exec(req.duty_type || '');
+    const blank = (v) => (v && v !== '-' ? v : '');
+    setSelectedEmployeeId(emp ? String(emp.id) : '');
+    setDepartment(blank(req.department)); setPhone(blank(req.phone)); setEmail(blank(req.email));
+    setDutyType(other ? 'อื่น ๆ' : req.duty_type || 'ไปราชการ'); setOtherDutyType(other ? other[1] : '');
+    setDutyDate(req.duty_date || ''); setTimeOut((req.time_out || '').slice(0, 5)); setTimeIn((req.time_in || '').slice(0, 5));
+    setDestination(req.destination || ''); setProvince(req.province || '');
+    setObjective(req.objective || ''); setCompanions(req.companions || '');
+    setFormError(''); setFormSuccess('');
+    setEditingRequest(req);
+    setActiveTab('form');
   };
 
   const validateForm = () => {
@@ -746,8 +747,8 @@ const DutyOutsideSystem = ({ employeesData, setEmployeesData }) => {
       } else {
         saveRequests([req, ...requests]);
       }
-      setFormSuccess('💾 บันทึกร่างคำขอเรียบร้อยแล้ว สามารถส่งภายหลังได้ที่แท็บ "ประวัติ / ตรวจสอบสถานะ"');
       resetForm();
+      setFormSuccess('💾 บันทึกร่างคำขอเรียบร้อยแล้ว สามารถส่งภายหลังได้ที่แท็บ "ประวัติ / ตรวจสอบสถานะ"');
     } catch (err) {
       setFormError(`❌ บันทึกร่างล้มเหลว: ${err.message}`);
     } finally {
@@ -765,32 +766,36 @@ const DutyOutsideSystem = ({ employeesData, setEmployeesData }) => {
     setLoading(true);
     try {
       if (supabaseConnected) {
-        const res = await fetch(`${supabaseUrl}/rest/v1/duty_requests`, {
-          method: 'POST',
+        // A corrected request keeps its row; id, owner and creation time stay.
+        const { id: _id, employee_id: _owner, created_at: _created, ...corrected } = req;
+        const res = await fetch(`${supabaseUrl}/rest/v1/duty_requests${editingRequest ? `?id=eq.${editingRequest.id}` : ''}`, {
+          method: editingRequest ? 'PATCH' : 'POST',
           headers: {
             'Content-Type': 'application/json',
             'apikey': supabaseKey,
             'Authorization': `Bearer ${supabaseKey}`
           },
-          body: JSON.stringify({ ...req, employee_id: isUuidValue(req.employee_id) ? req.employee_id : null })
+          body: JSON.stringify(editingRequest ? corrected : { ...req, employee_id: isUuidValue(req.employee_id) ? req.employee_id : null })
         });
         if (!res.ok) throw new Error(await res.text());
         await loadDatabase();
       } else {
-        saveRequests([req, ...requests]);
+        saveRequests(editingRequest
+          ? requests.map(r => (r.id === editingRequest.id ? { ...r, ...req, id: r.id, created_at: r.created_at } : r))
+          : [req, ...requests]);
       }
 
-      setFormSuccess('🎉 ยื่นคำขอออกนอกสถานที่ราชการเรียบร้อยแล้ว! รอผู้อำนวยการพิจารณา');
       const thDate = new Date(dutyDate).toLocaleDateString('th-TH', { day: 'numeric', month: 'long', year: 'numeric' });
       const appUrl = `${window.location.origin}${window.location.pathname}?view=duty`;
       await sendTelegram(
-        `🚗 <b>คำขอออกนอกสถานที่ใหม่รอการอนุมัติ</b>\n\n` +
+        `🚗 <b>${editingRequest ? 'คำขอออกนอกสถานที่ (แก้ไขแล้วส่งใหม่)' : 'คำขอออกนอกสถานที่ใหม่รอการอนุมัติ'}</b>\n\n` +
         `👤 <b>ผู้ขอ:</b> ${req.employee_name}\n💼 <b>ตำแหน่ง:</b> ${req.position}\n` +
         `📅 <b>วันที่:</b> ${thDate}\n🕒 <b>เวลา:</b> ${timeOut}–${timeIn} น. (${calculatedHours} ชม.)\n` +
         `📍 <b>สถานที่:</b> ${destination} (${province})\n🎯 <b>วัตถุประสงค์:</b> ${objective}\n\n` +
         `🔗 <b>กดลิ้งเพื่ออนุมัติ:</b> ${appUrl}`
       );
       resetForm();
+      setFormSuccess('🎉 ยื่นคำขอออกนอกสถานที่ราชการเรียบร้อยแล้ว! รอผู้อำนวยการพิจารณา');
     } catch (err) {
       setFormError(`❌ ยื่นใบออกนอกสถานที่ล้มเหลว: ${err.message}`);
     } finally {
@@ -813,7 +818,6 @@ const DutyOutsideSystem = ({ employeesData, setEmployeesData }) => {
     setRequests(nextRequests);
     setDirectorComment('');
     setExpandedReqId(null);
-    if (newStatus === 'approved') syncStatsLocally(req.employee_id, req.hours, req.duty_date);
     showToast('success', `${newStatus === 'approved' ? '✅' : newStatus === 'rejected' ? '❌' : '↩️'} บันทึกผล "${label}" ของ ${req.employee_name} เรียบร้อยแล้ว`);
 
     // 2) Persist in the background
@@ -1133,6 +1137,9 @@ const DutyOutsideSystem = ({ employeesData, setEmployeesData }) => {
                     </div>
                     <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                       <StatusBadge status={req.status} />
+                      {req.status === 'returned' && canManage(req) && (
+                        <button onClick={() => startEditing(req)} style={{ padding: '5px 10px', fontSize: '0.72rem', background: 'rgba(139,92,246,0.12)', color: '#8b5cf6', border: '1px solid rgba(139,92,246,0.3)', borderRadius: '6px', cursor: 'pointer', fontWeight: 600 }}>✏️ แก้ไขและส่งใหม่</button>
+                      )}
                       {req.status === 'draft' && (
                         <button onClick={() => handleResubmitDraft(req.id)} style={{ padding: '4px 10px', fontSize: '0.72rem', background: 'rgba(159,122,234,0.12)', color: 'var(--primary)', border: '1px solid rgba(159,122,234,0.3)', borderRadius: '6px', cursor: 'pointer', fontWeight: 700 }}>ส่งคำขอ</button>
                       )}
@@ -1155,6 +1162,12 @@ const DutyOutsideSystem = ({ employeesData, setEmployeesData }) => {
           {formError && <div style={{ padding: '12px 16px', background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.25)', color: 'var(--red)', borderRadius: '10px', marginBottom: '16px', fontSize: '0.85rem', fontWeight: 600 }}>{formError}</div>}
           {formSuccess && <div style={{ padding: '12px 16px', background: 'rgba(16,185,129,0.08)', border: '1px solid rgba(16,185,129,0.25)', color: 'var(--green)', borderRadius: '10px', marginBottom: '16px', fontSize: '0.85rem', fontWeight: 600 }}>{formSuccess}</div>}
 
+          {editingRequest && (
+            <div role="status" style={{ padding: '12px 14px', marginBottom: '16px', borderRadius: '10px', background: 'rgba(139,92,246,0.1)', border: '1px solid rgba(139,92,246,0.3)', fontSize: '0.85rem', display: 'flex', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+              <span>↩️ กำลังแก้ไขคำขอที่ผู้อำนวยการส่งกลับ{editingRequest.director_comment ? `: "${editingRequest.director_comment}"` : ''}</span>
+              <button type="button" onClick={resetForm} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', textDecoration: 'underline' }}>เลิกแก้ไข</button>
+            </div>
+          )}
           <form onSubmit={handleRequestSubmit}>
             {/* Section A: ข้อมูลผู้ขอ */}
             <div style={{ marginBottom: '8px', fontSize: '0.8rem', fontWeight: 700, color: 'var(--primary)', letterSpacing: '0.05em', textTransform: 'uppercase' }}>A · ข้อมูลผู้ขออนุญาต</div>
@@ -1261,11 +1274,13 @@ const DutyOutsideSystem = ({ employeesData, setEmployeesData }) => {
               <button type="button" onClick={handlePreviewDuty} style={{ padding: '10px 20px', fontSize: '0.85rem', fontWeight: 700, background: 'rgba(6,182,212,0.1)', border: '1px solid rgba(6,182,212,0.3)', color: 'var(--cyan)', borderRadius: '10px', cursor: 'pointer', transition: 'all 0.2s' }}>
                 👁️ ดูตัวอย่างใบขอ (พรีวิว)
               </button>
+              {!editingRequest && (
               <button type="button" onClick={handleSaveDraft} style={{ padding: '10px 20px', fontSize: '0.85rem', fontWeight: 700, background: 'rgba(255,255,255,0.06)', color: 'var(--text-muted)', border: '1px solid var(--border-color)', borderRadius: '10px', cursor: 'pointer' }}>
                 💾 บันทึกร่าง
               </button>
+              )}
               <button type="submit" className="glow-button" style={{ padding: '10px 28px', fontSize: '0.88rem', fontWeight: 700, borderRadius: '10px', cursor: 'pointer' }}>
-                🚀 ส่งคำขออนุญาต
+                {editingRequest ? '🚀 ส่งคำขอที่แก้ไขแล้ว' : '🚀 ส่งคำขออนุญาต'}
               </button>
             </div>
           </form>
@@ -1305,8 +1320,11 @@ const DutyOutsideSystem = ({ employeesData, setEmployeesData }) => {
                       <td style={{ padding: '12px 8px' }}>
                         <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                           <button onClick={() => setActivePrintRequest(req)} style={{ padding: '5px 10px', background: 'rgba(16,185,129,0.08)', border: '1px solid rgba(16,185,129,0.25)', color: 'var(--green)', borderRadius: '6px', cursor: 'pointer', fontSize: '0.72rem', fontWeight: 700 }}>🖨️ พิมพ์</button>
+                          {req.status === 'returned' && canManage(req) && (
+                        <button onClick={() => startEditing(req)} style={{ padding: '5px 10px', fontSize: '0.72rem', background: 'rgba(139,92,246,0.12)', color: '#8b5cf6', border: '1px solid rgba(139,92,246,0.3)', borderRadius: '6px', cursor: 'pointer', fontWeight: 600 }}>✏️ แก้ไขและส่งใหม่</button>
+                      )}
                           {req.status === 'draft' && <button onClick={() => handleResubmitDraft(req.id)} style={{ padding: '5px 10px', background: 'rgba(159,122,234,0.08)', border: '1px solid rgba(159,122,234,0.25)', color: 'var(--primary)', borderRadius: '6px', cursor: 'pointer', fontSize: '0.72rem', fontWeight: 700 }}>📤 ส่งคำขอ</button>}
-                          {(req.status === 'pending' || req.status === 'draft') && <button onClick={() => handleCancelRequest(req.id)} style={{ padding: '5px 10px', background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.25)', color: 'var(--red)', borderRadius: '6px', cursor: 'pointer', fontSize: '0.72rem', fontWeight: 700 }}>🗑️ ยกเลิก</button>}
+                          {['pending', 'draft', 'returned'].includes(req.status) && <button onClick={() => handleCancelRequest(req.id)} style={{ padding: '5px 10px', background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.25)', color: 'var(--red)', borderRadius: '6px', cursor: 'pointer', fontSize: '0.72rem', fontWeight: 700 }}>🗑️ ยกเลิก</button>}
                           {req.status === 'approved' && <button onClick={() => handleMarkCompleted(req.id)} style={{ padding: '5px 10px', background: 'rgba(6,182,212,0.08)', border: '1px solid rgba(6,182,212,0.25)', color: '#06b6d4', borderRadius: '6px', cursor: 'pointer', fontSize: '0.72rem', fontWeight: 700 }}>✅ เสร็จสิ้น</button>}
                         </div>
                       </td>

@@ -14,3 +14,13 @@ export const isOwnRequest = (request, user, rosterName = '') => {
 // Teachers may cancel, submit or complete only their own requests.
 export const canManageRequest = (request, user, rosterName = '') =>
   !!user && (user.role !== 'user' || isOwnRequest(request, user, rosterName));
+
+// A `like` filter value that finds every way this person's name has been typed
+// ("นางสาววรางคณา อาชีวะ", "นางสาว วรางคณา  อาชีวะ"). It can also let a longer
+// name through, so check the rows with isOwnRequest. '' for an empty name.
+export const nameLikePattern = (name) => {
+  const parts = String(name || '').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\s*[([（].*$/, '').trim().split(/\s+/);
+  const last = parts.length > 1 ? parts.pop() : '';
+  const first = cleanNameForMatch(parts.join(' '));
+  return first ? `*${[first, last].filter(Boolean).join('*')}*` : '';
+};

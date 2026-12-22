@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import SignatureModal from './SignatureModal.jsx';
 import { signatureStateKey, buildSignatureRecord } from '../utils/leaveSignature.js';
-import { cleanLeaveReason } from '../utils/leaveReason.js';
+import { cleanLeaveReason, lastLeaveTag } from '../utils/leaveReason.js';
+import { cleanNameForMatch } from '../utils/nameMatch.js';
 import { isValidEmail } from '../utils/approvedLeaveEmail.js';
 import { setAppState } from '../utils/appState.js';
 import { readRequestIdFromSearch, resolveRequestFocus, searchWithoutRequest } from '../utils/leaveDeepLink.js';
@@ -11,7 +12,8 @@ import { readSession } from '../utils/authSession.js';
 import PrintableLeavePdf from './PrintableLeavePdf';
 import { uploadAttachment } from '../utils/cloudinaryUpload.js';
 import { useAuth } from '../context/AuthContext';
-import HolidayCalendar, { loadHolidays, countWorkingDays } from './HolidayCalendar';
+import HolidayCalendar from './HolidayCalendar';
+import { loadHolidays, countWorkingDays } from '../utils/holidays.js';
 import { getSupabaseConfig } from '../config/supabaseConfig.js';
 import { currentFiscalYear, fiscalYearOf } from '../utils/fiscalYear.js';
 import { rosterEditBlockedReason } from '../utils/rosterGuard.js';
@@ -50,6 +52,9 @@ const cleanPersonName = (name) => {
   }
   return clean.trim().toLowerCase();
 };
+
+// How the official form names the previous leave
+const LAST_LEAVE_NAME = { sick: 'ป่วย', personal: 'กิจส่วนตัว', maternity: 'คลอดบุตร' };
 
 const isUuidValue = (value) => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(value || ''));
 
@@ -176,9 +181,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
 
   const [vacationAccumulated, setVacationAccumulated] = useState(0);
   const [vacationQuotaCurrentYear, setVacationQuotaCurrentYear] = useState(10);
-  const [vacationQuotaTotal, setVacationQuotaTotal] = useState(10);
   const [vacationTaken, setVacationTaken] = useState(0);
-  const [vacationRemaining, setVacationRemaining] = useState(10);
 
   // Add Employee Form States
   const [newEmpName, setNewEmpName] = useState('');
@@ -211,7 +214,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     }
   }, [currentUser]);
 
-  // Public Holidays (loaded from localStorage, seeded with 2025 defaults)
+  // Public holidays: the admin's list, completed with the built-in years
   const [holidays, setHolidays] = useState(() => loadHolidays());
 
   // What everybody has left: this fiscal year for the admin's table, and the
@@ -542,58 +545,45 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     };
   }, []);
 
-  // Auto-calculate detailed leave statistics
-  useEffect(() => {
-    if (!selectedEmployeeId) {
-      setLastLeaveType('');
-      setLastLeaveStartDate('');
-      setLastLeaveEndDate('');
-      setLastLeaveDays('');
-      
-      setVacationAccumulated(0);
-      setVacationQuotaCurrentYear(10);
-      setVacationQuotaTotal(10);
-      setVacationTaken(0);
-      setVacationRemaining(10);
-      return;
-    }
+  // What the detailed form starts with for the selected person. As a string, so
+  // that the poll every minute does not undo what they have typed since: it is
+  // applied again only when something in it has really changed.
+  const formDefaults = useMemo(() => {
+    const person = employeesData.find(emp => String(emp.id) === String(selectedEmployeeId));
+    if (!person) return '';
+    // The latest leave that was not turned down. Rows carry no roster id, so by name.
+    const today = new Date().toLocaleDateString('en-CA'); // YYYY-MM-DD
+    const last = requests
+      .filter(r => cleanNameForMatch(r.employee_name) === cleanNameForMatch(person.name)
+        && r.start_date <= today && !['cancelled', 'rejected'].includes(r.status) && LAST_LEAVE_NAME[leaveField(r.leave_type)])
+      .sort((a, b) => b.start_date.localeCompare(a.start_date))[0];
 
-    const empIdStr = String(selectedEmployeeId);
-    
-    // 1. Calculate last leave (from approved requests)
-    const empRequests = requests
-      .filter(r => String(r.employee_id) === empIdStr && ['ลาป่วย', 'ลากิจ', 'ลาคลอด'].includes(r.leave_type))
-      .sort((a, b) => new Date(b.created_at || b.start_date) - new Date(a.created_at || a.start_date));
-
-    if (empRequests.length > 0) {
-      const lastReq = empRequests[0];
-      setLastLeaveType(lastReq.leave_type === 'ลาป่วย' ? 'ป่วย' : lastReq.leave_type === 'ลากิจ' ? 'กิจส่วนตัว' : 'คลอดบุตร');
-      setLastLeaveStartDate(lastReq.start_date || '');
-      setLastLeaveEndDate(lastReq.end_date || '');
-      setLastLeaveDays(lastReq.days || '');
-    } else {
-      setLastLeaveType('');
-      setLastLeaveStartDate('');
-      setLastLeaveEndDate('');
-      setLastLeaveDays('');
-    }
-
-    // 2. Calculate vacation leave statistics
     // Days carried over are only known once somebody has set the entitlement.
     const currentYearQuota = 10;
-    const custom = customQuotaFor(quotas, empIdStr);
-    const accumulated = custom ? Math.max(0, custom.vacation - currentYearQuota) : 0;
-    const totalQuota = accumulated + currentYearQuota;
-    const entitlement = quotaFor(quotas, empIdStr).vacation;
-    const totalTaken = parseFloat((entitlement - (balances[empIdStr]?.vacation ?? entitlement)).toFixed(1));
-    const remaining = totalQuota - totalTaken;
+    const custom = customQuotaFor(quotas, person.id);
+    const entitlement = quotaFor(quotas, person.id).vacation;
+    return JSON.stringify({
+      lastType: last ? LAST_LEAVE_NAME[leaveField(last.leave_type)] : '',
+      lastStart: last?.start_date || '',
+      lastEnd: last?.end_date || '',
+      lastDays: last?.days || '',
+      accumulated: custom ? Math.max(0, custom.vacation - currentYearQuota) : 0,
+      currentYearQuota,
+      taken: parseFloat((entitlement - (balances[person.id]?.vacation ?? entitlement)).toFixed(1)),
+    });
+  }, [employeesData, selectedEmployeeId, requests, balances, quotas]);
 
-    setVacationAccumulated(accumulated);
-    setVacationQuotaCurrentYear(currentYearQuota);
-    setVacationQuotaTotal(totalQuota);
-    setVacationTaken(totalTaken);
-    setVacationRemaining(remaining);
-  }, [selectedEmployeeId, leaveType, requests, balances, quotas]);
+  useEffect(() => {
+    const d = formDefaults ? JSON.parse(formDefaults)
+      : { lastType: '', lastStart: '', lastEnd: '', lastDays: '', accumulated: 0, currentYearQuota: 10, taken: 0 };
+    setLastLeaveType(d.lastType);
+    setLastLeaveStartDate(d.lastStart);
+    setLastLeaveEndDate(d.lastEnd);
+    setLastLeaveDays(d.lastDays);
+    setVacationAccumulated(d.accumulated);
+    setVacationQuotaCurrentYear(d.currentYearQuota);
+    setVacationTaken(d.taken);
+  }, [formDefaults, leaveType]);
 
   // Save Settings callback
   const handleSaveSettings = (e) => {
@@ -623,6 +613,10 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     }
     return rawCount;
   }, [startDate, endDate, holidays, leaveTimeSlot]);
+
+  const vacationQuotaTotal = (parseFloat(vacationAccumulated) || 0) + (parseFloat(vacationQuotaCurrentYear) || 0);
+  // After this request, as the form shows it.
+  const vacationRemaining = parseFloat((vacationQuotaTotal - (parseFloat(vacationTaken) || 0) - calculatedDaysCount).toFixed(1));
 
   // Number of public holidays that fall on weekdays in the selected range
   const holidaysInRange = useMemo(() => {
@@ -701,6 +695,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
       setTelegramToken(localStorage.getItem('leave_telegram_bot_token') || '');
       setTelegramChatId(localStorage.getItem('leave_telegram_chat_id') || '');
       setEmailScriptUrl(localStorage.getItem('leave_email_script_url') || '');
+      setHolidays(loadHolidays());
     };
     window.addEventListener('app-settings-restored', onRestored);
     return () => window.removeEventListener('app-settings-restored', onRestored);
@@ -787,9 +782,9 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
 
       vacation_accumulated: leaveType === 'ลาพักผ่อน' ? parseFloat(vacationAccumulated) || 0 : null,
       vacation_quota_current_year: leaveType === 'ลาพักผ่อน' ? parseFloat(vacationQuotaCurrentYear) || 0 : null,
-      vacation_quota_total: leaveType === 'ลาพักผ่อน' ? parseFloat(vacationQuotaTotal) || 0 : null,
+      vacation_quota_total: leaveType === 'ลาพักผ่อน' ? vacationQuotaTotal : null,
       vacation_taken: leaveType === 'ลาพักผ่อน' ? parseFloat(vacationTaken) || 0 : null,
-      vacation_remaining: leaveType === 'ลาพักผ่อน' ? parseFloat(vacationRemaining) || 0 : null
+      vacation_remaining: leaveType === 'ลาพักผ่อน' ? vacationRemaining : null
     };
 
     setActivePrintRequest(tempRequest);
@@ -857,7 +852,13 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     }
 
     const approvalToken = generateApprovalToken();
-    const enrichedReason = `${reason.trim()} ${applicantEmail.trim() ? `[EMAIL:${applicantEmail.trim()}]` : ''} [TOKEN:${approvalToken}]`.trim();
+    // The table has no columns for the previous leave; sending them anyway made
+    // it reject the row, and the retry dropped the vacation figures as well.
+    const lastLeave = ['ลาป่วย', 'ลากิจ', 'ลาคลอด'].includes(leaveType)
+      ? lastLeaveTag({ type: lastLeaveType, start: lastLeaveStartDate, end: lastLeaveEndDate, days: lastLeaveDays }) : '';
+    const enrichedReason = [
+      reason.trim(), applicantEmail.trim() && `[EMAIL:${applicantEmail.trim()}]`, lastLeave, `[TOKEN:${approvalToken}]`,
+    ].filter(Boolean).join(' ');
 
     const newRequest = {
       id: supabaseConnected ? undefined : generateLocalLeaveId(),
@@ -878,16 +879,11 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
       created_at: new Date().toISOString(),
 
       // Detailed Form Columns
-      last_leave_type: ['ลาป่วย', 'ลากิจ', 'ลาคลอด'].includes(leaveType) ? lastLeaveType || null : null,
-      last_leave_start_date: ['ลาป่วย', 'ลากิจ', 'ลาคลอด'].includes(leaveType) && lastLeaveStartDate ? lastLeaveStartDate : null,
-      last_leave_end_date: ['ลาป่วย', 'ลากิจ', 'ลาคลอด'].includes(leaveType) && lastLeaveEndDate ? lastLeaveEndDate : null,
-      last_leave_days: ['ลาป่วย', 'ลากิจ', 'ลาคลอด'].includes(leaveType) && lastLeaveDays ? parseFloat(lastLeaveDays) : null,
-
       vacation_accumulated: leaveType === 'ลาพักผ่อน' ? parseFloat(vacationAccumulated) || 0 : null,
       vacation_quota_current_year: leaveType === 'ลาพักผ่อน' ? parseFloat(vacationQuotaCurrentYear) || 0 : null,
-      vacation_quota_total: leaveType === 'ลาพักผ่อน' ? parseFloat(vacationQuotaTotal) || 0 : null,
+      vacation_quota_total: leaveType === 'ลาพักผ่อน' ? vacationQuotaTotal : null,
       vacation_taken: leaveType === 'ลาพักผ่อน' ? parseFloat(vacationTaken) || 0 : null,
-      vacation_remaining: leaveType === 'ลาพักผ่อน' ? parseFloat(vacationRemaining) || 0 : null
+      vacation_remaining: leaveType === 'ลาพักผ่อน' ? vacationRemaining : null
     };
 
     setLoading(true);
@@ -1241,7 +1237,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
       req.start_date ? new Date(req.start_date).toLocaleDateString('th-TH') : '',
       req.end_date ? new Date(req.end_date).toLocaleDateString('th-TH') : '',
       req.days || '',
-      (req.reason || '').replace(/,/g, ' '),
+      cleanLeaveReason(req.reason).replace(/,/g, ' '),
       req.status === 'approved' ? 'อนุมัติแล้ว' : req.status === 'rejected' ? 'ไม่อนุมัติ' : 'รออนุมัติ',
       (req.director_comment || '').replace(/,/g, ' ')
     ]);
@@ -1583,8 +1579,6 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
                     onClick={() => {
                       setVacationAccumulated(20);
                       setVacationQuotaCurrentYear(10);
-                      setVacationQuotaTotal(30);
-                      setVacationRemaining(30 - parseFloat(vacationTaken || 0) - calculatedDaysCount);
                     }}
                     style={{
                       padding: '6px 12px',
@@ -1607,8 +1601,6 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
                     onClick={() => {
                       setVacationAccumulated(5);
                       setVacationQuotaCurrentYear(10);
-                      setVacationQuotaTotal(15);
-                      setVacationRemaining(15 - parseFloat(vacationTaken || 0) - calculatedDaysCount);
                     }}
                     style={{
                       padding: '6px 12px',
@@ -1637,8 +1629,6 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
                       onChange={e => {
                         const val = parseFloat(e.target.value) || 0;
                         setVacationAccumulated(val);
-                        setVacationQuotaTotal(val + parseFloat(vacationQuotaCurrentYear || 0));
-                        setVacationRemaining(val + parseFloat(vacationQuotaCurrentYear || 0) - parseFloat(vacationTaken || 0) - calculatedDaysCount);
                       }}
                       style={{ width: '100%', padding: '8px 10px', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--bg-dark)', color: 'var(--text-main)', fontSize: '0.82rem' }}
                     />
@@ -1651,8 +1641,6 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
                       onChange={e => {
                         const val = parseFloat(e.target.value) || 0;
                         setVacationQuotaCurrentYear(val);
-                        setVacationQuotaTotal(parseFloat(vacationAccumulated || 0) + val);
-                        setVacationRemaining(parseFloat(vacationAccumulated || 0) + val - parseFloat(vacationTaken || 0) - calculatedDaysCount);
                       }}
                       style={{ width: '100%', padding: '8px 10px', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--bg-dark)', color: 'var(--text-main)', fontSize: '0.82rem' }}
                     />
@@ -1660,7 +1648,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
                   <div>
                     <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '4px' }}>รวมวันลาพักผ่อนทั้งหมด</label>
                     <div style={{ padding: '8px 10px', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'rgba(0,0,0,0.15)', color: 'var(--text-main)', fontSize: '0.82rem', fontWeight: 'bold', textAlign: 'center' }}>
-                      {parseFloat(vacationAccumulated || 0) + parseFloat(vacationQuotaCurrentYear || 0)}
+                      {vacationQuotaTotal}
                     </div>
                   </div>
                   <div>
@@ -1671,8 +1659,6 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
                       onChange={e => {
                         const val = parseFloat(e.target.value) || 0;
                         setVacationTaken(val);
-                        const tot = parseFloat(vacationAccumulated || 0) + parseFloat(vacationQuotaCurrentYear || 0);
-                        setVacationRemaining(tot - val - calculatedDaysCount);
                       }}
                       style={{ width: '100%', padding: '8px 10px', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--bg-dark)', color: 'var(--text-main)', fontSize: '0.82rem' }}
                     />
@@ -1680,7 +1666,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
                   <div>
                     <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '4px' }}>สิทธิ์วันลาพักผ่อนคงเหลือปี {balanceYear}</label>
                     <div style={{ padding: '8px 10px', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'rgba(0,0,0,0.15)', color: 'var(--green)', fontSize: '0.82rem', fontWeight: 'bold', textAlign: 'center' }}>
-                      {(parseFloat(vacationAccumulated || 0) + parseFloat(vacationQuotaCurrentYear || 0)) - parseFloat(vacationTaken || 0) - calculatedDaysCount}
+                      {vacationRemaining}
                     </div>
                   </div>
                 </div>
