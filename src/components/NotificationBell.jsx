@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { getSupabaseConfig } from '../config/supabaseConfig.js';
+import { isOwnRequest, nameLikePattern } from '../utils/requestOwner.js';
+import { readLocalReads, loadReads, saveReads } from '../utils/notificationReads.js';
 
 // ─────────────────────────────────────────────────
 // Helpers
@@ -32,14 +34,20 @@ const NotificationBell = ({ onNavigate }) => {
   const [open, setOpen] = useState(false);
   const [leaveNotifs, setLeaveNotifs] = useState([]);
   const [dutyNotifs, setDutyNotifs] = useState([]);
-  const [readIds, setReadIds] = useState(() => {
-    try { return new Set(JSON.parse(localStorage.getItem('notif_read_ids') || '[]')); }
-    catch { return new Set(); }
-  });
   const [loading, setLoading] = useState(false);
   const panelRef = useRef(null);
 
   const { currentUser } = useAuth();
+  const userId = currentUser?.id;
+  const [readIds, setReadIds] = useState(() => new Set(userId == null ? [] : readLocalReads(userId)));
+  useEffect(() => {
+    if (userId == null) return undefined;
+    let current = true;
+    loadReads(userId).then(ids => {
+      if (current) setReadIds(prev => new Set([...ids, ...prev]));
+    });
+    return () => { current = false; };
+  }, [userId]);
   const isAdmin = currentUser?.role === 'admin' || currentUser?.role === 'director';
 
   // ── Load notifications ──────────────────────────
@@ -75,19 +83,11 @@ const NotificationBell = ({ onNavigate }) => {
         } catch (e) { console.error('Notif: duty fetch failed', e); }
       } else {
         // Fetch approved & rejected requests for normal users
-        const empId = currentUser.employeeId || currentUser.id;
-        const userDisplay = (currentUser.displayName || '').replace(/\s+/g, '');
-        const isMyItem = (item) => {
-          if (item.employee_id != null && empId != null && String(item.employee_id) === String(empId)) return true;
-          if (item.employee_name && userDisplay) {
-            const iName = String(item.employee_name).replace(/\s+/g, '');
-            return iName.includes(userDisplay) || userDisplay.includes(iName);
-          }
-          return false;
-        };
+        const mine = `employee_name=like.${encodeURIComponent(nameLikePattern(currentUser.displayName) || '-')}`;
+        const isMyItem = (item) => isOwnRequest(item, currentUser);
 
         try {
-          const res = await fetch(`${cfg.url}/rest/v1/leave_requests?select=${LEAVE_COLS}&status=in.(approved,rejected)&order=created_at.desc&limit=50`, {
+          const res = await fetch(`${cfg.url}/rest/v1/leave_requests?select=${LEAVE_COLS}&status=in.(approved,rejected)&${mine}&order=created_at.desc&limit=50`, {
             headers: { 'apikey': cfg.key, 'Authorization': `Bearer ${cfg.key}` }
           });
           if (res.ok) {
@@ -97,7 +97,7 @@ const NotificationBell = ({ onNavigate }) => {
         } catch (e) { console.error('Notif: leave fetch failed', e); }
 
         try {
-          const res = await fetch(`${cfg.url}/rest/v1/duty_requests?select=${DUTY_COLS}&status=in.(approved,rejected)&order=created_at.desc&limit=50`, {
+          const res = await fetch(`${cfg.url}/rest/v1/duty_requests?select=${DUTY_COLS}&status=in.(approved,rejected)&${mine}&order=created_at.desc&limit=50`, {
             headers: { 'apikey': cfg.key, 'Authorization': `Bearer ${cfg.key}` }
           });
           if (res.ok) {
@@ -194,22 +194,14 @@ const NotificationBell = ({ onNavigate }) => {
     leaveNotifs.forEach(n => newIds.add(`leave_${n.id}`));
     dutyNotifs.forEach(n => newIds.add(`duty_${n.id}`));
     setReadIds(newIds);
-    try {
-      localStorage.setItem('notif_read_ids', JSON.stringify([...newIds]));
-    } catch (e) {
-      console.warn("NotificationBell: localStorage.setItem failed", e);
-    }
+    if (userId != null) saveReads(userId, [...newIds]);
   };
 
   const markRead = (key) => {
     const newIds = new Set(readIds);
     newIds.add(key);
     setReadIds(newIds);
-    try {
-      localStorage.setItem('notif_read_ids', JSON.stringify([...newIds]));
-    } catch (e) {
-      console.warn("NotificationBell: localStorage.setItem failed", e);
-    }
+    if (userId != null) saveReads(userId, [...newIds]);
   };
 
   const handleLeaveClick = (item) => {

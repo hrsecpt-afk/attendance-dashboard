@@ -4,6 +4,7 @@ import { fetchLiveAttendance, MAX_LIVE_DAYS } from '../utils/liveAttendance.js';
 import { fetchCloudDay, pushDailyOverrides, OVERRIDES_KEY } from '../utils/dailyOverridesSync.js';
 import { isRosterConfirmed } from '../utils/rosterGuard.js';
 import { fiscalMonthIndex } from '../utils/fiscalYear.js';
+import { dutyTrips, tripTotals, hoursToDays } from '../utils/dutyTrips.js';
 
 const STATUS_LABEL = {
   present: 'มาปกติ', absent: 'ขาด', late: 'มาสาย', gov: 'ไปราชการ',
@@ -86,7 +87,8 @@ const formatDateThaiBE = (dateStr) => {
 export default function IndividualLeaveSummaryReport({
   employeesData,
   selectedYear,
-  onDailyOverridesSaved
+  onDailyOverridesSaved,
+  approvedDuties
 }) {
   const [reportType, setReportType] = useState('daily'); // 'daily' or 'monthly'
   
@@ -288,6 +290,10 @@ export default function IndividualLeaveSummaryReport({
 
   // Process and aggregate stats per employee
   const processedEmployees = useMemo(() => {
+    // Approved trips in the range, on days not already reported as ไปราชการ
+    const dailyReports = Object.fromEntries(datesList.map(date => [date, completedDays[date]?.entry || dailyOverrides[date]]));
+    const tripsByEmployee = tripTotals(dutyTrips({ employees: employeesData, duties: approvedDuties, dailyReports })
+      .filter(trip => datesList.includes(trip.date)));
     return employeesData.map(emp => {
       const aggregates = {};
       let totalDays = 0;
@@ -314,6 +320,10 @@ export default function IndividualLeaveSummaryReport({
               }
             }
           });
+          if (cat.key === 'outOfArea' && tripsByEmployee[emp.id]) {
+            catDays += hoursToDays(tripsByEmployee[emp.id].hours);
+            catCount += tripsByEmployee[emp.id].count;
+          }
         } else {
           // Aggregate from monthly records
           activeMonthsKeys.forEach(mKey => {
@@ -345,7 +355,7 @@ export default function IndividualLeaveSummaryReport({
         }
       };
     });
-  }, [employeesData, reportType, datesList, dailyOverrides, completedDays, activeMonthsKeys, checkedCats]);
+  }, [employeesData, reportType, datesList, dailyOverrides, completedDays, approvedDuties, activeMonthsKeys, checkedCats]);
 
   // Split into left and right tables
   const halfLength = Math.ceil(processedEmployees.length / 2);

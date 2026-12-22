@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isOwnRequest, canManageRequest } from '../src/utils/requestOwner.js';
+import { isOwnRequest, canManageRequest, nameLikePattern } from '../src/utils/requestOwner.js';
 
 const me = { role: 'user', employeeId: '9', displayName: 'นางสาววรางคณา อาชีวะ' };
 
@@ -24,4 +24,13 @@ test('teachers manage only their own requests; admin and director manage all', (
   assert.equal(canManageRequest(other, { role: 'admin' }), true);
   assert.equal(canManageRequest(other, { role: 'director' }), true);
   assert.equal(canManageRequest(other, null), false);
+});
+
+test('the search pattern covers the ways a name has been typed', () => {
+  const like = (pattern, text) => new RegExp(`^${pattern.split('*').join('.*')}$`).test(text);
+  const p = nameLikePattern('นาย ณัฐิวุฒิ พลนาคู');
+  ['นาย ณัฐิวุฒิ พลนาคู', 'นายณัฐิวุฒิ พลนาคู', 'นายณัฐิวุฒิ พลนาคู (10/11/68)'].forEach(n => assert.ok(like(p, n), n));
+  assert.ok(!like(p, 'นาย ณัฐิวุฒิ คนอื่น'));
+  assert.equal(nameLikePattern('นางสาว นางสาวฤทัยรัตน์ อิสรารักษ์'), '*ฤทัยรัตน์*อิสรารักษ์*');
+  assert.equal(nameLikePattern(''), '');
 });

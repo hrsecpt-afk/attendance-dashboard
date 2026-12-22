@@ -2,11 +2,11 @@
 // Cloud settings sync
 // ----------------------------------------------------------------------------
 // Keeps device-local "settings" (logo, Telegram config, Google Calendar key,
-// notification read-state, holiday cache) in sync across devices by storing
+// holiday list) in sync across devices by storing
 // them in the Supabase `app_state` key-value table (see ./appState.js).
 //
 // Keys are split into two buckets by size / change-frequency so that a frequent,
-// tiny change (e.g. marking a notification read) never re-uploads the large,
+// tiny change never re-uploads the large,
 // rarely-changed logo image:
 //
 //   • app_state['app_settings'] – small, frequently-changed settings
@@ -24,7 +24,6 @@ const BUCKETS = [
       'leave_telegram_chat_id',   // Telegram notification chat id
       'leave_email_script_url',   // Apps Script web app that emails approved leave forms
       'gcal_api_key',             // Google Calendar API key
-      'notif_read_ids',           // which notifications have been read
       'thai_public_holidays',     // cached Thai public holidays
     ],
   },

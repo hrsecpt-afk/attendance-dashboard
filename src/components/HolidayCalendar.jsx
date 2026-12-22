@@ -1,76 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-
-export const HOLIDAYS_STORAGE_KEY = 'thai_public_holidays';
-
-export const DEFAULT_HOLIDAYS_2025 = [
-  { date: '2025-01-01', name: 'วันขึ้นปีใหม่', type: 'official' },
-  { date: '2025-02-12', name: 'วันมาฆบูชา', type: 'official' },
-  { date: '2025-04-06', name: 'วันจักรี', type: 'official' },
-  { date: '2025-04-07', name: 'วันหยุดชดเชยวันจักรี', type: 'substitute' },
-  { date: '2025-04-13', name: 'วันสงกรานต์', type: 'official' },
-  { date: '2025-04-14', name: 'วันสงกรานต์', type: 'official' },
-  { date: '2025-04-15', name: 'วันสงกรานต์', type: 'official' },
-  { date: '2025-04-16', name: 'วันหยุดชดเชยวันสงกรานต์', type: 'substitute' },
-  { date: '2025-05-01', name: 'วันแรงงานแห่งชาติ', type: 'official' },
-  { date: '2025-05-04', name: 'วันฉัตรมงคล', type: 'official' },
-  { date: '2025-05-05', name: 'วันหยุดชดเชยวันฉัตรมงคล', type: 'substitute' },
-  { date: '2025-05-09', name: 'วันพืชมงคล', type: 'official' },
-  { date: '2025-05-11', name: 'วันวิสาขบูชา', type: 'official' },
-  { date: '2025-05-12', name: 'วันหยุดชดเชยวันวิสาขบูชา', type: 'substitute' },
-  { date: '2025-06-02', name: 'วันหยุดราชการ (กรณีพิเศษ)', type: 'special' },
-  { date: '2025-06-03', name: 'วันเฉลิมพระชนมพรรษา สมเด็จพระนางเจ้าฯ', type: 'official' },
-  { date: '2025-07-10', name: 'วันอาสาฬหบูชา', type: 'official' },
-  { date: '2025-07-11', name: 'วันเข้าพรรษา', type: 'official' },
-  { date: '2025-07-28', name: 'วันเฉลิมพระชนมพรรษา รัชกาลที่ 10', type: 'official' },
-  { date: '2025-08-11', name: 'วันหยุดราชการ (กรณีพิเศษ)', type: 'special' },
-  { date: '2025-08-12', name: 'วันแม่แห่งชาติ', type: 'official' },
-  { date: '2025-10-13', name: 'วันนวมินทรมหาราช', type: 'official' },
-  { date: '2025-10-23', name: 'วันปิยมหาราช', type: 'official' },
-  { date: '2025-12-05', name: 'วันพ่อแห่งชาติ', type: 'official' },
-  { date: '2025-12-10', name: 'วันรัฐธรรมนูญ', type: 'official' },
-  { date: '2025-12-31', name: 'วันสิ้นปี', type: 'official' },
-];
-
-export const loadHolidays = () => {
-  try {
-    const saved = localStorage.getItem(HOLIDAYS_STORAGE_KEY);
-    if (saved) return JSON.parse(saved);
-  } catch {}
-  try {
-    localStorage.setItem(HOLIDAYS_STORAGE_KEY, JSON.stringify(DEFAULT_HOLIDAYS_2025));
-  } catch {}
-  return DEFAULT_HOLIDAYS_2025;
-};
-
-// Count working days excluding weekends AND public holidays
-export const countWorkingDays = (start, end, holidays = []) => {
-  if (!start || !end) return 0;
-  const sDate = new Date(start);
-  const eDate = new Date(end);
-  if (isNaN(sDate.getTime()) || isNaN(eDate.getTime()) || sDate > eDate) return 0;
-  const holidaySet = new Set(holidays.map(h => h.date));
-  let count = 0;
-  const current = new Date(sDate);
-  while (current <= eDate) {
-    const dow = current.getDay();
-    const dateStr = current.toISOString().slice(0, 10);
-    if (dow !== 0 && dow !== 6 && !holidaySet.has(dateStr)) count++;
-    current.setDate(current.getDate() + 1);
-  }
-  return count;
-};
-
-// Count how many holidays fall in a date range (weekdays only)
-export const countHolidaysInRange = (start, end, holidays = []) => {
-  if (!start || !end) return 0;
-  const sDate = new Date(start);
-  const eDate = new Date(end);
-  return holidays.filter(h => {
-    const d = new Date(h.date);
-    const dow = d.getDay();
-    return d >= sDate && d <= eDate && dow !== 0 && dow !== 6;
-  }).length;
-};
+import { BUILT_IN_HOLIDAYS, HOLIDAYS_STORAGE_KEY, loadHolidays } from '../utils/holidays.js';
 
 const MONTH_NAMES = ['มกราคม','กุมภาพันธ์','มีนาคม','เมษายน','พฤษภาคม','มิถุนายน','กรกฎาคม','สิงหาคม','กันยายน','ตุลาคม','พฤศจิกายน','ธันวาคม'];
 const MONTH_SHORT = ['ม.ค.','ก.พ.','มี.ค.','เม.ย.','พ.ค.','มิ.ย.','ก.ค.','ส.ค.','ก.ย.','ต.ค.','พ.ย.','ธ.ค.'];
@@ -129,8 +58,8 @@ const HolidayCalendar = ({ role, holidays: propHolidays, setHolidays: propSetHol
   };
 
   const handleReset = () => {
-    if (!window.confirm('รีเซ็ตวันหยุดทั้งหมดเป็นค่าเริ่มต้นปี 2568 (2025)?')) return;
-    saveHolidays([...DEFAULT_HOLIDAYS_2025]);
+    if (!window.confirm('รีเซ็ตวันหยุดทั้งหมดเป็นค่าเริ่มต้น (ปี 2568 ถึง 2570)? วันหยุดที่เพิ่มเองจะหายไป')) return;
+    saveHolidays(BUILT_IN_HOLIDAYS);
   };
 
   const handleFetchGoogle = async () => {
@@ -146,7 +75,8 @@ const HolidayCalendar = ({ role, holidays: propHolidays, setHolidays: propSetHol
       const fetched = (data.items || [])
         .map(item => ({ date: item.start?.date || item.start?.dateTime?.slice(0, 10), name: item.summary, type: 'official' }))
         .filter(h => h.date);
-      const custom = holidays.filter(h => h.type === 'custom');
+      // Only the year that was asked for is replaced.
+      const custom = holidays.filter(h => h.type === 'custom' || !h.date.startsWith(String(viewYear)));
       saveHolidays([...custom, ...fetched]);
       localStorage.setItem('gcal_api_key', gcalApiKey.trim());
       setGcalStatus(`✅ สำเร็จ! พบ ${fetched.length} วันหยุดในปี ค.ศ. ${viewYear}`);

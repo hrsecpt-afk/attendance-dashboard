@@ -3,6 +3,9 @@ import PrintableLeavePdf from './PrintableLeavePdf';
 import { useAuth } from '../context/AuthContext';
 import { getSupabaseConfig } from '../config/supabaseConfig.js';
 import { currentFiscalYear } from '../utils/fiscalYear.js';
+import { loadHolidays } from '../utils/holidays.js';
+import { cleanLeaveReason } from '../utils/leaveReason.js';
+import { isOwnRequest, nameLikePattern } from '../utils/requestOwner.js';
 import { fetchApprovedLeave, loadQuotas, remainingBalances } from '../utils/leaveBalances.js';
 
 const getSupabaseCfg = getSupabaseConfig;
@@ -316,13 +319,17 @@ const MyDashboard = ({ currentUser, employeesData = [], overridesVersion = 0 }) 
     const fetchMyRequests = async () => {
       setLoading(true);
       const cfg = getSupabaseCfg();
-      const targetName = (employee?.name || currentUser.displayName || '').trim();
-      const cleanUName = cleanPersonName(targetName);
-      const matchesUser = (r) => {
-        if (r.employee_id != null && currentUser.employeeId != null && String(r.employee_id) === String(currentUser.employeeId)) return true;
-        const cleanRName = cleanPersonName(r.employee_name || '');
-        if (cleanUName && cleanRName && (cleanRName === cleanUName || cleanRName.includes(cleanUName) || cleanUName.includes(cleanRName))) return true;
-        return false;
+      const matchesUser = (r) => isOwnRequest(r, currentUser, employee?.name);
+      // The same person's name has been typed in several ways: find them all,
+      // then keep the rows that really are theirs.
+      const pattern = nameLikePattern(employee?.name || currentUser.displayName);
+      const fetchMine = async (table, columns) => {
+        if (!pattern) return [];
+        const res = await fetch(`${cfg.url}/rest/v1/${table}?select=${columns}&employee_name=like.${encodeURIComponent(pattern)}&order=created_at.desc`, {
+          headers: { 'apikey': cfg.key, 'Authorization': `Bearer ${cfg.key}` }
+        });
+        if (!res.ok) throw new Error(`${table}: HTTP ${res.status}`);
+        return (await res.json()).filter(matchesUser);
       };
 
       if (cfg) {
@@ -330,42 +337,8 @@ const MyDashboard = ({ currentUser, employeesData = [], overridesVersion = 0 }) 
           // Fetch leave requests from Supabase. Named columns, never '*'
           const leaveCols = 'id,employee_id,employee_name,leave_type,days,start_date,' +
             'end_date,reason,status,director_comment,created_at';
-          let leaveData = [];
-          if (targetName) {
-            const byNameRes = await fetch(`${cfg.url}/rest/v1/leave_requests?select=${leaveCols}&employee_name=eq.${encodeURIComponent(targetName)}&order=created_at.desc`, {
-              headers: { 'apikey': cfg.key, 'Authorization': `Bearer ${cfg.key}` }
-            });
-            if (byNameRes.ok) leaveData = await byNameRes.json();
-          }
-          if (!leaveData || leaveData.length === 0) {
-            const leaveRes = await fetch(`${cfg.url}/rest/v1/leave_requests?select=${leaveCols}&order=created_at.desc&limit=150`, {
-              headers: { 'apikey': cfg.key, 'Authorization': `Bearer ${cfg.key}` }
-            });
-            if (leaveRes.ok) {
-              const all = await leaveRes.json();
-              leaveData = all.filter(matchesUser);
-            }
-          }
-          setLeaveRequests(leaveData);
-
-          // Fetch duty requests from Supabase
-          let dutyData = [];
-          if (targetName) {
-            const byNameRes = await fetch(`${cfg.url}/rest/v1/duty_requests?select=*&employee_name=eq.${encodeURIComponent(targetName)}&order=created_at.desc`, {
-              headers: { 'apikey': cfg.key, 'Authorization': `Bearer ${cfg.key}` }
-            });
-            if (byNameRes.ok) dutyData = await byNameRes.json();
-          }
-          if (!dutyData || dutyData.length === 0) {
-            const dutyRes = await fetch(`${cfg.url}/rest/v1/duty_requests?select=*&order=created_at.desc&limit=150`, {
-              headers: { 'apikey': cfg.key, 'Authorization': `Bearer ${cfg.key}` }
-            });
-            if (dutyRes.ok) {
-              const all = await dutyRes.json();
-              dutyData = all.filter(matchesUser);
-            }
-          }
-          setDutyRequests(dutyData);
+          setLeaveRequests(await fetchMine('leave_requests', leaveCols));
+          setDutyRequests(await fetchMine('duty_requests', '*'));
         } catch (e) {
           console.error("Failed to fetch my requests from Supabase", e);
         }
@@ -388,7 +361,7 @@ const MyDashboard = ({ currentUser, employeesData = [], overridesVersion = 0 }) 
     };
 
     fetchMyRequests();
-  }, [currentUser.employeeId]);
+  }, [currentUser, employee?.name]);
 
   if (!currentUser.employeeId) {
     return (
@@ -442,7 +415,7 @@ const MyDashboard = ({ currentUser, employeesData = [], overridesVersion = 0 }) 
         leaveLabel = 'วันหยุดสุดสัปดาห์';
       } else {
         try {
-          const holidays = JSON.parse(localStorage.getItem('thai_public_holidays') || '[]');
+          const holidays = loadHolidays();
           const hol = holidays.find(h => h.date === todayStr);
           if (hol) {
             computedStatus = 'holiday';
@@ -473,7 +446,7 @@ const MyDashboard = ({ currentUser, employeesData = [], overridesVersion = 0 }) 
         leaveLabel = 'วันหยุดสุดสัปดาห์';
       } else {
         try {
-          const holidays = JSON.parse(localStorage.getItem('thai_public_holidays') || '[]');
+          const holidays = loadHolidays();
           const hol = holidays.find(h => h.date === todayStr);
           if (hol) {
             leaveLabel = hol.name;
@@ -699,7 +672,7 @@ const MyDashboard = ({ currentUser, employeesData = [], overridesVersion = 0 }) 
                     <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
                       วันที่: <b>{formatDateThai(req.start_date)}</b> ถึง <b>{formatDateThai(req.end_date)}</b> ({req.days} วัน)
                     </div>
-                    {req.reason && <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>เหตุผล: {req.reason}</div>}
+                    {cleanLeaveReason(req.reason) && <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>เหตุผล: {cleanLeaveReason(req.reason)}</div>}
                     {req.director_comment && (
                       <div style={{ fontSize: '0.72rem', color: 'var(--red)', background: 'rgba(239,68,68,0.05)', padding: '6px', borderRadius: '6px', border: '1px solid rgba(239,68,68,0.15)' }}>
                         หมายเหตุ ผอ.: {req.director_comment}
