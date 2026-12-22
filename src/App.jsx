@@ -1025,6 +1025,7 @@ function App() {
   };
 
   const handleResetDatabase = () => {
+    if (currentUser?.role !== 'admin') return;
     const mode = window.confirm(
       "⚠️ คุณต้องการรีเซ็ตข้อมูลแบบใด?\n\n" +
       "• กด [ตกลง / OK] เพื่อ: รีเซ็ตสถิติการขาดลามาสายของทุกคนเป็น 0 (เก็บรายชื่อ, บัญชีผู้ใช้ และรหัสผ่านไว้)\n" +
@@ -1420,7 +1421,10 @@ function App() {
             {/* Report/database tools are irrelevant to the director's approval-only page */}
             {currentUser?.role !== 'director' && (
               <>
+                {/* Overwrites the roster and statistics for everybody */}
+                {currentUser?.role === 'admin' && (
                 <button onClick={handleResetDatabase} style={{ padding: '10px 14px', background: 'rgba(239, 68, 68, 0.08)', border: '1px solid rgba(239, 68, 68, 0.2)', color: 'var(--red)', borderRadius: '12px', cursor: 'pointer', fontWeight: 600, fontSize: '0.82rem' }}>🔄 รีเซ็ต</button>
+                )}
                 <button onClick={handlePrintPDF} style={{ padding: '10px 14px', background: 'rgba(159, 122, 234, 0.08)', border: '1px solid rgba(159, 122, 234, 0.2)', color: 'var(--primary)', borderRadius: '12px', cursor: 'pointer', fontWeight: 600, fontSize: '0.82rem' }}>📄 PDF</button>
                 <button onClick={handleExportCSV} style={{ padding: '10px 14px', background: 'rgba(16, 185, 129, 0.08)', border: '1px solid rgba(16, 185, 129, 0.2)', color: 'var(--green)', borderRadius: '12px', cursor: 'pointer', fontWeight: 600, fontSize: '0.82rem' }}>📥 CSV</button>
               </>
