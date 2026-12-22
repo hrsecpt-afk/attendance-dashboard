@@ -1,4 +1,21 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { completeDay, createEmployeeMatcher } from '../utils/dayStatuses.js';
+import { fetchLiveAttendance, MAX_LIVE_DAYS } from '../utils/liveAttendance.js';
+import { fetchCloudDay, pushDailyOverrides, OVERRIDES_KEY } from '../utils/dailyOverridesSync.js';
+import { isRosterConfirmed } from '../utils/rosterGuard.js';
+
+const STATUS_LABEL = {
+  present: 'มาปกติ', absent: 'ขาด', late: 'มาสาย', gov: 'ไปราชการ',
+  sick: 'ลาป่วย', personal: 'ลากิจ', vacation: 'ลาพักผ่อน', maternity: 'ลาคลอด'
+};
+const readSavedDays = () => {
+  try {
+    return JSON.parse(localStorage.getItem(OVERRIDES_KEY) || '{}');
+  } catch (e) {
+    console.error("Failed to parse daily overrides", e);
+    return {};
+  }
+};
 
 const FISCAL_MONTHS = [
   { key: 'october', label: 'ตุลาคม', BE_offset: -1 },
@@ -67,7 +84,8 @@ const formatDateThaiBE = (dateStr) => {
 
 export default function IndividualLeaveSummaryReport({
   employeesData,
-  selectedYear
+  selectedYear,
+  onDailyOverridesSaved
 }) {
   const [reportType, setReportType] = useState('daily'); // 'daily' or 'monthly'
   
@@ -144,18 +162,9 @@ export default function IndividualLeaveSummaryReport({
     }
   }, [defaultEndDay]);
 
-  // Load daily overrides from LocalStorage
-  const dailyOverrides = useMemo(() => {
-    const saved = localStorage.getItem('attendance_dashboard_daily_overrides');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch (e) {
-        console.error("Failed to parse daily overrides", e);
-      }
-    }
-    return {};
-  }, [employeesData]); // Refresh when employees list or tab changes
+  // Saved daily reports. Re-read when the employees list changes (App rebuilds
+  // it whenever the saved reports do).
+  const dailyOverrides = useMemo(() => readSavedDays(), [employeesData]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Generate list of dates in the range (daily mode)
   const datesList = useMemo(() => {
@@ -179,6 +188,94 @@ export default function IndividualLeaveSummaryReport({
     return dates;
   }, [reportType, startDate, endDate]);
 
+  // ── Live scans and approved leave ──
+  // A saved daily report is a snapshot: whoever scanned after it was saved is
+  // still absent in it, leave approved later is missing, and a day nobody saved
+  // is empty. So this report completes the snapshots with the source data.
+  const [live, setLive] = useState({ state: 'idle' });
+  const [reloadCount, setReloadCount] = useState(0);
+  const [saveState, setSaveState] = useState(null); // { state: 'saving' | 'saved' | 'failed', text }
+  const tooLong = datesList.length > MAX_LIVE_DAYS;
+  const firstDate = datesList[0];
+  const lastDate = datesList[datesList.length - 1];
+
+  useEffect(() => {
+    setSaveState(null);
+    if (!firstDate || tooLong) {
+      setLive({ state: 'idle' });
+      return undefined;
+    }
+    let current = true;
+    setLive({ state: 'loading' });
+    fetchLiveAttendance(firstDate, lastDate)
+      .then(data => { if (current) setLive({ state: 'ready', ...data }); })
+      .catch(err => {
+        console.error('Failed to load scans and leave for the report', err);
+        if (current) setLive({ state: 'failed' });
+      });
+    return () => { current = false; };
+  }, [firstDate, lastDate, tooLong, reloadCount]);
+
+  const matchEmployee = useMemo(() => createEmployeeMatcher(employeesData), [employeesData]);
+
+  // date → completed day, or null when there is nothing to go on for that day.
+  const completedDays = useMemo(() => {
+    if (live.state !== 'ready') return {};
+    return Object.fromEntries(datesList.map(date => [date, completeDay({
+      employees: employeesData,
+      saved: dailyOverrides[date],
+      scans: live.scansByDate[date],
+      leaves: live.leaves,
+      date,
+      match: matchEmployee
+    })]));
+  }, [live, datesList, employeesData, dailyOverrides, matchEmployee]);
+
+  const liveSummary = useMemo(() => {
+    const days = Object.entries(completedDays).filter(([, day]) => day);
+    return {
+      builtDays: days.filter(([, day]) => day.unsaved).map(([date]) => date),
+      corrected: days.filter(([, day]) => !day.unsaved)
+        .flatMap(([date, day]) => day.filled.filter(f => f.from === 'absent' || f.to !== 'present').map(f => ({ ...f, date }))),
+      conflicts: days.flatMap(([, day]) => day.conflicts),
+      unsavedDates: days.filter(([, day]) => day.unsaved || day.filled.length > 0).map(([date]) => date),
+    };
+  }, [completedDays]);
+
+  // Store the completed days as daily reports, so the dashboard and the monthly
+  // figures use them too. Starts again from the cloud copy of each day: this
+  // browser's copy may be older than what a colleague has saved since.
+  const handleSaveCompletedDays = async () => {
+    if (!isRosterConfirmed()) {
+      setSaveState({ state: 'failed', text: 'ยังโหลดรายชื่อบุคลากรจากระบบคลาวด์ไม่สำเร็จ กรุณารีเฟรชหน้าแล้วลองใหม่' });
+      return;
+    }
+    const dates = liveSummary.unsavedDates;
+    setSaveState({ state: 'saving', text: 'กำลังบันทึก...' });
+    const toStore = {};
+    for (const date of dates) {
+      const { ok, entry } = await fetchCloudDay(date);
+      if (!ok) {
+        setSaveState({ state: 'failed', text: 'อ่านรายงานเดิมจากคลาวด์ไม่สำเร็จ ยังไม่ได้บันทึกอะไร กรุณาลองใหม่' });
+        return;
+      }
+      const day = completeDay({ employees: employeesData, saved: entry, scans: live.scansByDate[date], leaves: live.leaves, date, match: matchEmployee });
+      if (day) toStore[date] = day.entry;
+    }
+    try {
+      localStorage.setItem(OVERRIDES_KEY, JSON.stringify({ ...readSavedDays(), ...toStore }));
+    } catch (e) {
+      console.error('Failed to store the completed days', e);
+      setSaveState({ state: 'failed', text: 'พื้นที่เก็บข้อมูลในเครื่องนี้เต็ม ยังไม่ได้บันทึก' });
+      return;
+    }
+    const { ok, snapshot } = await pushDailyOverrides(Object.keys(toStore));
+    onDailyOverridesSaved?.(snapshot, ok);
+    setSaveState(ok
+      ? { state: 'saved', text: `บันทึกแล้ว ${Object.keys(toStore).length} วัน` }
+      : { state: 'failed', text: 'บันทึกในเครื่องนี้แล้ว แต่ยังส่งขึ้นคลาวด์ไม่สำเร็จ ระบบจะส่งใหม่เมื่อบันทึกครั้งถัดไป' });
+  };
+
   // Active months for monthly mode
   const activeMonthsKeys = useMemo(() => {
     const keys = [];
@@ -200,9 +297,9 @@ export default function IndividualLeaveSummaryReport({
         let catCount = 0;
 
         if (reportType === 'daily') {
-          // Aggregate from daily logs (localStorage overrides)
+          // Saved daily reports, completed with live scans and leave
           datesList.forEach(date => {
-            const dayRecord = dailyOverrides[date];
+            const dayRecord = completedDays[date]?.entry || dailyOverrides[date];
             if (dayRecord && dayRecord.statuses) {
               const status = dayRecord.statuses[emp.id];
               if (status) {
@@ -247,7 +344,7 @@ export default function IndividualLeaveSummaryReport({
         }
       };
     });
-  }, [employeesData, reportType, datesList, dailyOverrides, activeMonthsKeys, checkedCats]);
+  }, [employeesData, reportType, datesList, dailyOverrides, completedDays, activeMonthsKeys, checkedCats]);
 
   // Split into left and right tables
   const halfLength = Math.ceil(processedEmployees.length / 2);
@@ -401,7 +498,7 @@ export default function IndividualLeaveSummaryReport({
                 />
               </div>
               <div style={{ display: 'flex', alignItems: 'center', fontSize: '0.72rem', color: 'var(--text-muted)', background: 'rgba(255,255,255,0.01)', border: '1px dashed var(--border-color)', padding: '10px', borderRadius: '8px' }}>
-                💡 ระบบจะดึงข้อมูลการลงเวลาทำงานที่บันทึกไว้ในเมนู "ออกรายงานประจำวัน" ประจำแต่ละวันมาประมวลผลสรุปรวมให้
+                💡 ใช้รายงานที่บันทึกในเมนู "ออกรายงานประจำวัน" แล้วเติมข้อมูลสแกนและใบลาที่อนุมัติแล้วให้คนที่ยังขึ้นว่าขาด สถานะที่แก้ด้วยมือจะไม่ถูกเปลี่ยน
               </div>
             </>
           ) : (
@@ -446,6 +543,62 @@ export default function IndividualLeaveSummaryReport({
             </>
           )}
         </div>
+
+        {/* What the live data added */}
+        {reportType === 'daily' && (
+          <div style={{ border: '1px solid var(--border-color)', borderRadius: '12px', padding: '14px', fontSize: '0.8rem', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+              <strong role="status">
+                {tooLong ? `ℹ️ ช่วงวันที่ยาวเกิน ${MAX_LIVE_DAYS} วัน จึงใช้เฉพาะรายงานที่บันทึกไว้`
+                  : live.state === 'loading' ? '⏳ กำลังดึงข้อมูลสแกนและใบลา...'
+                  : live.state === 'failed' ? '⚠️ ดึงข้อมูลสแกนหรือใบลาไม่สำเร็จ ตารางนี้ใช้เฉพาะรายงานที่บันทึกไว้'
+                  : live.state !== 'ready' ? 'ℹ️ เลือกช่วงวันที่เพื่อดึงข้อมูล'
+                  : liveSummary.builtDays.length + liveSummary.corrected.length === 0 ? '✅ ข้อมูลเป็นปัจจุบันแล้ว'
+                  : '✅ เติมข้อมูลล่าสุดให้แล้ว'}
+              </strong>
+              {!tooLong && firstDate && (
+                <button onClick={() => setReloadCount(n => n + 1)} disabled={live.state === 'loading'} style={{ padding: '6px 12px', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'transparent', color: 'var(--text-main)', cursor: 'pointer' }}>
+                  🔄 ดึงข้อมูลใหม่
+                </button>
+              )}
+            </div>
+            {liveSummary.builtDays.length > 0 && (
+              <div>วันที่ยังไม่มีใครบันทึก สร้างจากข้อมูลสแกน: {liveSummary.builtDays.map(formatDateThaiBE).join(', ')}</div>
+            )}
+            {liveSummary.corrected.length > 0 && (
+              <details>
+                <summary style={{ cursor: 'pointer' }}>แก้จากรายงานที่บันทึกไว้ {liveSummary.corrected.length} รายการ</summary>
+                <ul style={{ margin: '6px 0 0 18px' }}>
+                  {liveSummary.corrected.map(f => (
+                    <li key={`${f.date}-${f.id}`}>{formatDateThaiBE(f.date)}: {f.name} — {f.from ? STATUS_LABEL[f.from] : 'ไม่มีข้อมูล'} → {STATUS_LABEL[f.to]}</li>
+                  ))}
+                </ul>
+              </details>
+            )}
+            {liveSummary.conflicts.length > 0 && (
+              <div style={{ color: 'var(--yellow)' }}>
+                ⚠️ มีใบลาที่อนุมัติแล้ว แต่รายงานเป็นสถานะอื่น กรุณาตรวจสอบในเมนู "ออกรายงานประจำวัน":
+                <ul style={{ margin: '6px 0 0 18px' }}>
+                  {liveSummary.conflicts.map(c => (
+                    <li key={`${c.date}-${c.id}`}>{formatDateThaiBE(c.date)}: {c.name} — ใบลา: {c.leaveType}, รายงาน: {STATUS_LABEL[c.status] || c.status || 'ไม่มีข้อมูล'}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {(liveSummary.unsavedDates.length > 0 || saveState) && (
+              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                {liveSummary.unsavedDates.length > 0 && (
+                  <button onClick={handleSaveCompletedDays} disabled={saveState?.state === 'saving'} className="glow-button" style={{ padding: '8px 14px', borderRadius: '8px', fontSize: '0.8rem' }}>
+                    💾 บันทึกข้อมูลที่เติมแล้ว ({liveSummary.unsavedDates.length} วัน)
+                  </button>
+                )}
+                <span style={{ color: saveState?.state === 'failed' ? 'var(--red)' : 'var(--text-muted)' }}>
+                  {saveState ? saveState.text : 'บันทึกเพื่อให้แดชบอร์ดและสถิติรายเดือนใช้ตัวเลขเดียวกัน'}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Category checkboxes */}
         <div style={{ background: 'rgba(255,255,255,0.01)', border: '1px solid var(--border-color)', borderRadius: '12px', padding: '14px' }}>

@@ -3,6 +3,7 @@ import { exportPdf } from '../utils/exportDocument.js';
 import { pushDailyOverrides, fetchCloudDay, OVERRIDES_KEY } from '../utils/dailyOverridesSync.js';
 import { isRosterConfirmed } from '../utils/rosterGuard.js';
 import { buildAttendanceLogRows } from '../utils/attendanceLogs.js';
+import { statusesFromScans, leavesOnDay } from '../utils/dayStatuses.js';
 import { getSupabaseConfig, getMainSupabaseConfig } from '../config/supabaseConfig.js';
 
 // Helper to classify positions into the template categories
@@ -202,75 +203,6 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
     }
   }, []);
 
-  // Helper to extract HH:mm:ss check-in time from row
-  const extractTime = (row) => {
-    const val = row.checked_at || row.check_time || row.time || row.created_at || row.timestamp || row.check_in_time || row.work_time;
-    if (!val) return '-';
-    
-    // If it's a full ISO timestamp (contains 'T')
-    if (String(val).includes('T')) {
-      try {
-        const date = new Date(val);
-        if (!isNaN(date.getTime())) {
-          const pad = (n) => String(n).padStart(2, '0');
-          // Format in local browser time (which handles timezones correctly)
-          return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-        }
-      } catch (e) {}
-      
-      const match = String(val).match(/T(\d{2}:\d{2}:\d{2})/);
-      if (match) return match[1];
-    }
-    
-    return String(val);
-  };
-
-  // Helper to clean Thai name for fuzzy matching by removing spaces, zero-width chars, brackets/parentheses and common prefixes
-  const cleanNameForMatch = (nameStr) => {
-    if (!nameStr) return '';
-    let clean = String(nameStr)
-      .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
-      .replace(/\s*[([（].*?[)\]）]\s*/g, '')
-      .replace(/\s*[([（].*$/g, '')
-      .replace(/\s+/g, '');
-    const prefixes = [
-      'ว่าที่ร้อยตรีหญิง', 'ว่าที่ร้อยตรี', 'ว่าที่ร.ต.หญิง', 'ว่าที่ร.ต.',
-      'นาย', 'นางสาว', 'นาง', 'เด็กชาย', 'เด็กหญิง', 'ด.ช.', 'ด.ญ.',
-      'ครูผู้ช่วย', 'ครู', 'ผอ.', 'ผอ', 'รองผอ.', 'รองผอ'
-    ];
-    let changed = true;
-    while (changed) {
-      changed = false;
-      for (const pref of prefixes) {
-        if (clean.startsWith(pref)) {
-          clean = clean.substring(pref.length);
-          changed = true;
-          break;
-        }
-      }
-    }
-    return clean;
-  };
-
-  const levenshteinDistance = (a, b) => {
-    const an = a ? a.length : 0;
-    const bn = b ? b.length : 0;
-    if (an === 0) return bn;
-    if (bn === 0) return an;
-    const matrix = Array.from({ length: bn + 1 }, (_, i) => [i]);
-    for (let j = 0; j <= an; j++) matrix[0][j] = j;
-    for (let i = 1; i <= bn; i++) {
-      for (let j = 1; j <= an; j++) {
-        if (b.charAt(i - 1) === a.charAt(j - 1)) {
-          matrix[i][j] = matrix[i - 1][j - 1];
-        } else {
-          matrix[i][j] = Math.min(matrix[i - 1][j - 1] + 1, matrix[i][j - 1] + 1, matrix[i - 1][j] + 1);
-        }
-      }
-    }
-    return matrix[bn][an];
-  };
-
   // Fetch function to call Supabase REST API
   const fetchSupabaseData = async (targetDate, configOverride = null) => {
     const url = configOverride ? configOverride.url : supabaseUrl.trim();
@@ -322,109 +254,15 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
         return;
       }
 
+      // Everyone is absent unless they scanned.
+      const scanned = statusesFromScans(employeesData, data);
       const newStatuses = {};
       const newTimes = {};
-
-      // Initialize all to absent first (default if no scan log)
       employeesData.forEach(emp => {
-        newStatuses[emp.id] = 'absent';
-        newTimes[emp.id] = '-';
+        newStatuses[emp.id] = scanned.statuses[emp.id] || 'absent';
+        newTimes[emp.id] = scanned.times[emp.id] || '-';
       });
-
-      // Filter out non-check_in rows if check_type column is present
-      const checkInRows = data.filter(row => {
-        if (row.check_type) {
-          const type = String(row.check_type).trim().toLowerCase();
-          return type === 'check_in' || type === 'checkin';
-        }
-        return true;
-      });
-
-      // Helper to find local employee record matching the log row
-      const findLocalEmployee = (row) => {
-        // 1. Check embedded employees relation
-        const empRel = row.employees || row.employee;
-        if (empRel) {
-          const relName = (empRel.full_name || empRel.name || empRel.fullname || '').trim();
-          if (relName) {
-            const cleanRel = cleanNameForMatch(relName);
-            const found = employeesData.find(e => cleanNameForMatch(e.name) === cleanRel);
-            if (found) return found;
-          }
-          const relCode = empRel.employee_code || empRel.id;
-          if (relCode) {
-            const found = employeesData.find(e => String(e.id) === String(relCode));
-            if (found) return found;
-          }
-        }
-
-        // 2. Check direct columns in row
-        const directName = (row.employee_name || row.name || '').trim();
-        if (directName) {
-          const cleanDirect = cleanNameForMatch(directName);
-          const found = employeesData.find(e => cleanNameForMatch(e.name) === cleanDirect);
-          if (found) return found;
-        }
-
-        // 3. Match by employee_id direct field (if it is a numeric ID)
-        if (row.employee_id && !isNaN(row.employee_id)) {
-          const found = employeesData.find(e => e.id === Number(row.employee_id));
-          if (found) return found;
-        }
-
-        // 4. Fuzzy match if exact match wasn't found (handles minor spelling differences e.g. ปิ่นประดิบ vs ปิ่นประดับ)
-        const targetName = (empRel && (empRel.full_name || empRel.name || empRel.fullname)) ||
-                           row.employee_name || row.name || '';
-        if (targetName) {
-          const cleanTarget = cleanNameForMatch(targetName);
-          if (cleanTarget.length >= 4) {
-            let bestMatch = null;
-            let minDistance = 999;
-            for (const emp of employeesData) {
-              const cleanEmp = cleanNameForMatch(emp.name);
-              const dist = levenshteinDistance(cleanTarget, cleanEmp);
-              if (dist <= 2 && dist < minDistance) {
-                minDistance = dist;
-                bestMatch = emp;
-              }
-            }
-            if (bestMatch) return bestMatch;
-          }
-        }
-
-        return null;
-      };
-
-      checkInRows.forEach(row => {
-        const emp = findLocalEmployee(row);
-        if (emp) {
-          let status = 'absent';
-          let timeVal = '-';
-          
-          const timeStr = extractTime(row);
-          if (timeStr && timeStr !== '-' && timeStr !== '00:00:00' && timeStr !== '00:00') {
-            timeVal = timeStr;
-            status = 'present';
-          }
-
-          const rawLoc = String(row.location_type || '').trim().toLowerCase();
-          if (rawLoc === 'outside_school' || rawLoc === 'outside') {
-            status = 'gov';
-          } else if (row.status !== undefined) {
-            const rawStatus = String(row.status || '').trim().toLowerCase();
-            if (rawStatus === 'late' || rawStatus === 'สาย') status = 'late';
-            else if (rawStatus === 'gov' || rawStatus === 'ไปราชการ') status = 'gov';
-            else if (rawStatus === 'sick' || rawStatus === 'ลาป่วย') status = 'sick';
-            else if (rawStatus === 'personal' || rawStatus === 'ลากิจ' || rawStatus === 'ลากิจส่วนตัว') status = 'personal';
-            else if (rawStatus === 'vacation' || rawStatus === 'ลาพักผ่อน') status = 'vacation';
-            else if (rawStatus === 'maternity' || rawStatus === 'ลาคลอด') status = 'maternity';
-            else if (rawStatus === 'ontime' || rawStatus === 'present' || rawStatus === 'normal' || rawStatus === 'มาปกติ') status = 'present';
-          }
-
-          newStatuses[emp.id] = status;
-          newTimes[emp.id] = timeVal;
-        }
-      });
+      const scannedCount = Object.keys(scanned.statuses).length;
 
       setAttendanceStatuses(newStatuses);
       setCheckInTimes(newTimes);
@@ -445,13 +283,21 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
             signeeDirector
           };
           localStorage.setItem(OVERRIDES_KEY, JSON.stringify(overrides));
-          syncOverridesToSupabase([targetDate], { keepExisting: true });
+          // A day already saved is kept as it was, so what is on screen now is
+          // not stored yet: say so, or the other reports seem not to update.
+          syncOverridesToSupabase([targetDate], { keepExisting: true }).then(() => {
+            if (!isLatestLoad(targetDate)) return;
+            const stored = JSON.parse(localStorage.getItem(OVERRIDES_KEY) || '{}')[targetDate];
+            if (JSON.stringify(stored?.statuses) !== JSON.stringify(newStatuses)) {
+              setApiStatus(prev => `${prev} · ⚠️ ยังไม่ได้บันทึก: วันนี้มีรายงานเดิมอยู่แล้ว ตรวจสอบแล้วกด "บันทึกรายงานวันนี้" เพื่อใช้ข้อมูลที่ดึงมา`);
+            }
+          });
         } catch (e) {
           console.error("Auto-save daily overrides failed:", e);
         }
       }
 
-      setApiStatus(`✅ ดึงข้อมูลสำเร็จ: โหลดประวัติพนักงานแล้ว ${checkInRows.length} รายการ`);
+      setApiStatus(`✅ ดึงข้อมูลสำเร็จ: โหลดประวัติพนักงานแล้ว ${scannedCount} รายการ`);
     } catch (err) {
       console.error(err);
       setApiStatus(`❌ ดึงข้อมูลล้มเหลว: ${err.message}`);
@@ -466,20 +312,6 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
   // them absent and making staff change every row by hand.
   // `leave_requests` lives in the MAIN project, keyed by the same integer
   // employee ids the report uses.
-  const LEAVE_TYPE_TO_STATUS = {
-    'ลาป่วย': 'sick',
-    'ลากิจ': 'personal',
-    'ลาคลอด': 'maternity',
-    'ลาพักผ่อน': 'vacation'
-    // ลาอุปสมบท has no matching button in this report, so it is left alone.
-  };
-
-  const leaveTypeToStatus = (leaveType) => {
-    const type = String(leaveType || '').trim();
-    const key = Object.keys(LEAVE_TYPE_TO_STATUS).find(k => type.startsWith(k));
-    return key ? LEAVE_TYPE_TO_STATUS[key] : null;
-  };
-
   // Every employee on leave that covers targetDate, as employeeId → report status.
   const fetchLeavesForDate = async (targetDate) => {
     const map = new Map();
@@ -495,24 +327,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
         headers: { apikey: cfg.key, Authorization: `Bearer ${cfg.key}` }
       });
       if (!res.ok) return map;
-      const rows = await res.json();
-      rows.forEach(row => {
-        const status = leaveTypeToStatus(row.leave_type);
-        if (!status) return;
-
-        let empId = row.employee_id != null ? String(row.employee_id) : null;
-        if (!empId && row.employee_name) {
-          const cleanRowName = cleanNameForMatch(row.employee_name);
-          const matched = employeesData.find(e => cleanNameForMatch(e.name) === cleanRowName);
-          if (matched) empId = String(matched.id);
-        }
-        if (!empId) return;
-
-        // An approved request wins over a pending one for the same person.
-        const key = empId;
-        if (map.has(key) && map.get(key).approved && row.status !== 'approved') return;
-        map.set(key, { status, approved: row.status === 'approved' });
-      });
+      return leavesOnDay(employeesData, await res.json(), targetDate);
     } catch (e) {
       console.error('Failed to fetch leave requests for the daily report', e);
     }
