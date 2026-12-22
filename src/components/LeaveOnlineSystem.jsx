@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import SignatureModal from './SignatureModal.jsx';
 import { signatureStateKey, buildSignatureRecord } from '../utils/leaveSignature.js';
 import { cleanLeaveReason } from '../utils/leaveReason.js';
+import { isValidEmail } from '../utils/approvedLeaveEmail.js';
 import { setAppState } from '../utils/appState.js';
 import { readRequestIdFromSearch, resolveRequestFocus, searchWithoutRequest } from '../utils/leaveDeepLink.js';
 import { buildNewLeaveRequestMessage, buildLeaveStatusMessage } from '../utils/telegramMessages.js';
@@ -172,7 +173,12 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
   const [reason, setReason] = useState('');
   const [phone, setPhone] = useState('');
   const [address, setAddress] = useState('');
-  const [applicantEmail, setApplicantEmail] = useState('');
+  // The requester's own email, for receiving the approved form. Remembered on
+  // this device so it need not be typed for every request.
+  const [applicantEmail, setApplicantEmail] = useState(() => localStorage.getItem('leave_applicant_email') || '');
+  // Link to the Apps Script web app that emails approved forms (docs/email-setup.md).
+  const [emailScriptUrl, setEmailScriptUrl] = useState(() => localStorage.getItem('leave_email_script_url') || '');
+  const [autoEmailRequestId, setAutoEmailRequestId] = useState(null);
   const [attachmentName, setAttachmentName] = useState(''); // Simulated file
   const [attachmentFile, setAttachmentFile] = useState(null); // Actual file object — uploaded to Cloudinary on submit
   const [attachmentPreview, setAttachmentPreview] = useState(null); // Base64 preview
@@ -847,6 +853,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     e.preventDefault();
     localStorage.setItem('leave_telegram_bot_token', telegramToken.trim());
     localStorage.setItem('leave_telegram_chat_id', telegramChatId.trim());
+    localStorage.setItem('leave_email_script_url', emailScriptUrl.trim());
     
     // Also update Supabase config
     const saved = localStorage.getItem('attendance_dashboard_supabase_config') || '{}';
@@ -960,6 +967,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     const onRestored = () => {
       setTelegramToken(localStorage.getItem('leave_telegram_bot_token') || '');
       setTelegramChatId(localStorage.getItem('leave_telegram_chat_id') || '');
+      setEmailScriptUrl(localStorage.getItem('leave_email_script_url') || '');
     };
     window.addEventListener('app-settings-restored', onRestored);
     return () => window.removeEventListener('app-settings-restored', onRestored);
@@ -1071,6 +1079,13 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     if (calculatedDaysCount <= 0) {
       setFormError('❌ จำนวนวันลาต้องมากกว่า 0 วันทำการ (และไม่ใช่วันหยุดเสาร์-อาทิตย์)');
       return;
+    }
+    if (applicantEmail.trim() && !isValidEmail(applicantEmail)) {
+      setFormError('❌ รูปแบบอีเมลไม่ถูกต้อง กรุณาตรวจสอบอีเมลส่วนตัวที่ใช้รับใบลาที่อนุมัติแล้ว');
+      return;
+    }
+    if (applicantEmail.trim()) {
+      try { localStorage.setItem('leave_applicant_email', applicantEmail.trim()); } catch { /* storage full */ }
     }
 
     const balKey = getBalanceField(leaveType);
@@ -1277,6 +1292,15 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     if (!saved) throw new Error('บันทึกลายมือชื่อไม่สำเร็จ (เชื่อมต่อฐานข้อมูลไม่ได้) — ใบลายังไม่ถูกอนุมัติ กรุณาลองใหม่');
     setSignTarget(null);
     await handleUpdateStatus(requestId, status);
+    // An approval goes to the requester by email: open the signed form, which
+    // sends itself once it has rendered (see PrintableLeavePdf autoSendEmail).
+    if (status === 'approved') {
+      const target = requests.find(r => r.id === requestId);
+      if (target) {
+        setAutoEmailRequestId(requestId);
+        setActivePrintRequest({ ...target, status: 'approved' });
+      }
+    }
   };
 
   const handleUpdateStatus = async (requestId, newStatus) => {
@@ -2080,12 +2104,12 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
             </div>
 
             <div>
-              <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 600, marginBottom: '6px' }}>📧 อีเมลสำหรับรับผลการพิจารณาและดาวน์โหลดใบลา (PDF)</label>
+              <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 600, marginBottom: '6px' }}>📧 อีเมลส่วนตัวสำหรับรับใบลาที่อนุมัติแล้ว (PDF)</label>
               <input 
                 type="email" 
                 value={applicantEmail} 
                 onChange={(e) => setApplicantEmail(e.target.value)}
-                placeholder="เช่น your-email@gmail.com หรือ hr.secpt@gmail.com"
+                placeholder="อีเมลส่วนตัวของคุณ เช่น somchai.j@gmail.com"
                 style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--bg-dark)', color: 'var(--text-main)' }}
               />
             </div>
@@ -2943,6 +2967,16 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
                     style={{ width: '100%', padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--bg-dark)', color: 'var(--text-main)', fontSize: '0.85rem' }}
                   />
                 </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', color: 'var(--text-muted)', marginBottom: '4px' }}>📧 ลิงก์สคริปต์ส่งอีเมลใบลาที่อนุมัติแล้ว (Google Apps Script Web App URL)</label>
+                  <input
+                    type="url"
+                    value={emailScriptUrl}
+                    onChange={(e) => setEmailScriptUrl(e.target.value)}
+                    placeholder="https://script.google.com/macros/s/.../exec — วิธีตั้งค่า: docs/email-setup.md"
+                    style={{ width: '100%', padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--bg-dark)', color: 'var(--text-main)', fontSize: '0.85rem' }}
+                  />
+                </div>
               </div>
             </div>
 
@@ -2998,7 +3032,9 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
       {activePrintRequest && (
         <PrintableLeavePdf 
           request={activePrintRequest} 
-          onClose={() => setActivePrintRequest(null)} 
+          onClose={() => { setActivePrintRequest(null); setAutoEmailRequestId(null); }} 
+          autoSendEmail={autoEmailRequestId != null && autoEmailRequestId === activePrintRequest.id}
+          emailScriptUrl={emailScriptUrl}
         />
       )}
 

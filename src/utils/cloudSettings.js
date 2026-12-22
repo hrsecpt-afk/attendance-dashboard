@@ -22,6 +22,7 @@ const BUCKETS = [
     keys: [
       'leave_telegram_bot_token', // Telegram notification bot token
       'leave_telegram_chat_id',   // Telegram notification chat id
+      'leave_email_script_url',   // Apps Script web app that emails approved leave forms
       'gcal_api_key',             // Google Calendar API key
       'notif_read_ids',           // which notifications have been read
       'thai_public_holidays',     // cached Thai public holidays

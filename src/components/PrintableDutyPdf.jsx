@@ -1,4 +1,5 @@
 import React from 'react';
+import { FORM_FONT_FAMILY } from '../utils/formPdf.js';
 
 const PrintableDutyPdf = ({ request, onClose }) => {
   const formatDateThai = (dateStr) => {
@@ -43,7 +44,7 @@ const PrintableDutyPdf = ({ request, onClose }) => {
         width: '210mm',
         minHeight: '297mm',
         margin: '20px auto',
-        fontFamily: '"TH SarabunPSK", "Sarabun", sans-serif',
+        fontFamily: FORM_FONT_FAMILY,
         fontSize: '16pt',
         lineHeight: '1.3',
         boxShadow: '0 0 10px rgba(0,0,0,0.15)',
