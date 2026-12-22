@@ -4,7 +4,7 @@ import { signatureStateKey, parseSignatureRecord } from '../utils/leaveSignature
 import { extractApplicantEmail, sendApprovedLeaveEmail } from '../utils/approvedLeaveEmail.js';
 import { createPortal } from 'react-dom';
 import { getSupabaseConfig } from '../config/supabaseConfig.js';
-import html2pdf from 'html2pdf.js';
+import { FORM_FONT_FAMILY, saveFormPdf, formPdfDataUri } from '../utils/formPdf.js';
 
 // autoSendEmail: right after the director signs an approval, email this form
 // to the requester once it has rendered (with the signature in it).
@@ -182,13 +182,6 @@ const PrintableLeavePdf = ({ request, onClose, autoSendEmail = false, emailScrip
     const cleanType = (request.leave_type || 'ขอลา').replace(/\s+/g, '_');
     return `${cleanType}_${cleanEmpName}_${request.start_date || 'doc'}.pdf`;
   };
-  const pdfOptions = (filename) => ({
-    margin: 0,
-    filename,
-    image: { type: 'jpeg', quality: 0.98 },
-    html2canvas: { scale: 2, useCORS: true, letterRendering: true, backgroundColor: '#ffffff', windowWidth: 794 },
-    jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
-  });
 
   // ── Emailing the approved form to the requester ──
   const applicantEmail = extractApplicantEmail(request.reason);
@@ -211,7 +204,7 @@ const PrintableLeavePdf = ({ request, onClose, autoSendEmail = false, emailScrip
     setEmailStatus({ state: 'sending' });
     try {
       const filename = pdfFilename();
-      const pdfDataUri = await html2pdf().set(pdfOptions(filename)).from(element).outputPdf('datauristring');
+      const pdfDataUri = await formPdfDataUri(element, filename);
       const res = await sendApprovedLeaveEmail({ scriptUrl: emailScriptUrl, requestId: request.id, filename, pdfDataUri });
       setEmailStatus(res.ok ? { state: 'sent', to: res.sentTo } : { state: 'failed', error: res.error });
     } catch (err) {
@@ -235,10 +228,7 @@ const PrintableLeavePdf = ({ request, onClose, autoSendEmail = false, emailScrip
     const filename = pdfFilename();
 
     try {
-      await html2pdf()
-        .set(pdfOptions(filename))
-        .from(element)
-        .save();
+      await saveFormPdf(element, filename);
     } catch (err) {
       console.error('Failed to download PDF directly, opening print dialog', err);
       window.print();
@@ -372,7 +362,7 @@ const PrintableLeavePdf = ({ request, onClose, autoSendEmail = false, emailScrip
         width: '210mm',
         minHeight: '297mm',
         margin: '0 auto',
-        fontFamily: '"TH SarabunPSK", "Sarabun", sans-serif',
+        fontFamily: FORM_FONT_FAMILY,
         fontSize: '15pt',
         lineHeight: '1.32',
         position: 'relative',
@@ -452,13 +442,13 @@ const PrintableLeavePdf = ({ request, onClose, autoSendEmail = false, emailScrip
             </div>
 
             <div style={{ margin: '4px 0 6px 0', display: 'flex', alignItems: 'center' }}>
-              <div style={{ width: '55px', paddingLeft: '1.5cm', whiteSpace: 'nowrap' }}>ขอลา</div>
+              <div style={{ flexShrink: 0, paddingLeft: '1.5cm', marginRight: '12px', whiteSpace: 'nowrap' }}>ขอลา</div>
               <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '3px' }}>
                 <div style={{ display: 'flex', alignItems: 'center' }}>
                   <span style={{ display: 'inline-block', width: '14px', height: '14px', border: '1px solid #000', textAlign: 'center', lineHeight: '12px', fontSize: '10pt', marginRight: '6px', flexShrink: 0 }}>
                     {isSick ? '✓' : ''}
                   </span>
-                  <span style={{ width: '45px', flexShrink: 0 }}>ป่วย</span>
+                  <span style={{ width: '64px', flexShrink: 0, whiteSpace: 'nowrap' }}>ป่วย</span>
                   <span style={{ marginRight: '6px', flexShrink: 0 }}>เนื่องจาก</span>
                   <span style={{ flex: 1, borderBottom: '1px dotted #000', padding: '0 4px', fontWeight: isSick ? 'bold' : 'normal', minHeight: '18px' }}>
                     {isSick ? cleanReason : ''}
@@ -468,7 +458,7 @@ const PrintableLeavePdf = ({ request, onClose, autoSendEmail = false, emailScrip
                   <span style={{ display: 'inline-block', width: '14px', height: '14px', border: '1px solid #000', textAlign: 'center', lineHeight: '12px', fontSize: '10pt', marginRight: '6px', flexShrink: 0 }}>
                     {isPersonal ? '✓' : ''}
                   </span>
-                  <span style={{ width: '45px', flexShrink: 0 }}>กิจส่วนตัว</span>
+                  <span style={{ width: '64px', flexShrink: 0, whiteSpace: 'nowrap' }}>กิจส่วนตัว</span>
                   <span style={{ marginRight: '6px', flexShrink: 0 }}>เนื่องจาก</span>
                   <span style={{ flex: 1, borderBottom: '1px dotted #000', padding: '0 4px', fontWeight: isPersonal ? 'bold' : 'normal', minHeight: '18px' }}>
                     {isPersonal ? cleanReason : ''}
@@ -535,7 +525,8 @@ const PrintableLeavePdf = ({ request, onClose, autoSendEmail = false, emailScrip
         </div>
 
         {/* Split Section: Leave Stats (Left) & Approvals (Right) */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '16px', fontSize: '11.5pt', lineHeight: '1.3' }}>
+        {/* Kept whole: on an overlong form it moves to page 2 rather than being cut through a signature. */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '16px', fontSize: '11.5pt', lineHeight: '1.3', breakInside: 'avoid' }}>
           
           {/* Left Side: Stats Check & Personnel Staff Signatures */}
           <div style={{ width: '48%', display: 'flex', flexDirection: 'column' }}>
