@@ -1905,6 +1905,7 @@ function App() {
         <IndividualLeaveSummaryReport
           employeesData={overriddenEmployeesData}
           selectedYear={selectedYear}
+          onDailyOverridesSaved={handleDailyOverridesSaved}
         />
       ) : activeView === VIEWS.LEAVE_SYSTEM ? (
         <LeaveOnlineSystem employeesData={employeesData} setEmployeesData={setEmployeesData} />
