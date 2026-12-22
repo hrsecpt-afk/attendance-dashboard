@@ -4,6 +4,7 @@ import { signatureStateKey, parseSignatureRecord } from '../utils/leaveSignature
 import { extractApplicantEmail, sendApprovedLeaveEmail } from '../utils/approvedLeaveEmail.js';
 import { createPortal } from 'react-dom';
 import { getSupabaseConfig } from '../config/supabaseConfig.js';
+import { fiscalYearOf } from '../utils/fiscalYear.js';
 import { FORM_FONT_FAMILY, saveFormPdf, formPdfDataUri } from '../utils/formPdf.js';
 
 // autoSendEmail: right after the director signs an approval, email this form
@@ -116,6 +117,7 @@ const PrintableLeavePdf = ({ request, onClose, autoSendEmail = false, emailScrip
 
   const docDate = parseDateThaiParts(request.created_at || new Date());
   const startDateThai = parseDateThaiParts(request.start_date);
+  const leaveFiscalYear = fiscalYearOf(request.start_date);
   const endDateThai = parseDateThaiParts(request.end_date);
   
   const lastStartThai = parseDateThaiParts(request.last_leave_start_date);
@@ -406,13 +408,13 @@ const PrintableLeavePdf = ({ request, onClose, autoSendEmail = false, emailScrip
               สังกัด <span style={{ borderBottom: '1px dotted #000', padding: '0 8px' }}>ศูนย์การศึกษาพิเศษ ประจำจังหวัดปทุมธานี สำนักบริหารงานการศึกษาพิเศษ</span>
             </div>
             <div style={{ marginBottom: '4px' }}>
-              มีวันลาพักผ่อนสะสมปี 2568 <span style={{ borderBottom: '1px dotted #000', padding: '0 8px', fontWeight: 'bold' }}>{request.vacation_accumulated || 0}</span> วันทำการ 
-              มีสิทธิ์วันลาพักผ่อนปี 2569 <span style={{ borderBottom: '1px dotted #000', padding: '0 8px', fontWeight: 'bold' }}>{request.vacation_quota_current_year || 10}</span> วันทำการ 
+              มีวันลาพักผ่อนสะสมปี {leaveFiscalYear - 1} <span style={{ borderBottom: '1px dotted #000', padding: '0 8px', fontWeight: 'bold' }}>{request.vacation_accumulated || 0}</span> วันทำการ 
+              มีสิทธิ์วันลาพักผ่อนปี {leaveFiscalYear} <span style={{ borderBottom: '1px dotted #000', padding: '0 8px', fontWeight: 'bold' }}>{request.vacation_quota_current_year || 10}</span> วันทำการ 
               รวมวันลาพักผ่อนทั้งหมด <span style={{ borderBottom: '1px dotted #000', padding: '0 8px', fontWeight: 'bold' }}>{request.vacation_quota_total || 10}</span> วันทำการ
             </div>
             <div style={{ marginBottom: '4px' }}>
               ลาพักผ่อนมาแล้ว <span style={{ borderBottom: '1px dotted #000', padding: '0 8px', fontWeight: 'bold' }}>{request.vacation_taken || 0}</span> วันทำการ 
-              สิทธิ์วันลาพักผ่อนคงเหลือปี 2569 <span style={{ borderBottom: '1px dotted #000', padding: '0 8px', fontWeight: 'bold' }}>{request.vacation_remaining || 0}</span> วันทำการ
+              สิทธิ์วันลาพักผ่อนคงเหลือปี {leaveFiscalYear} <span style={{ borderBottom: '1px dotted #000', padding: '0 8px', fontWeight: 'bold' }}>{request.vacation_remaining || 0}</span> วันทำการ
             </div>
             <div style={{ marginBottom: '4px' }}>
               ขอลาพักผ่อนตั้งแต่วันที่ <span style={{ borderBottom: '1px dotted #000', padding: '0 8px', fontWeight: 'bold' }}>{startDateThai.day}</span> 

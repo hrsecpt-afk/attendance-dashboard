@@ -2,30 +2,12 @@ import React, { useState, useMemo } from 'react';
 import { getMainSupabaseConfig } from '../config/supabaseConfig.js';
 import { writeRosterToCloud, rosterEditBlockedReason } from '../utils/rosterGuard.js';
 import { serializeEmployeesForCloud, safeAlert } from '../utils/leaveDataHelpers.js';
-import { nextEmployeeId } from '../utils/employeeIds.js';
+import { addEmployeeToRoster, removeEmployeeFromRoster } from '../utils/rosterEdits.js';
 import { useAuth } from '../context/AuthContext.jsx';
 
 // ────────────────────────────────────────────────────────
 // Helpers
 // ────────────────────────────────────────────────────────
-const createEmptyLeave = (vacationRemaining = 30) => ({
-  sick: { count: 0, days: 0 },
-  vacation: { count: 0, days: 0, remaining: vacationRemaining },
-  personal: { count: 0, days: 0 },
-  absent: 0,
-  maternity: { count: 0, days: 0 },
-  wifeAssist: { count: 0, days: 0 },
-  ordination: { count: 0, days: 0 },
-  military: { count: 0, days: 0 },
-  study: { count: 0, days: 0 },
-  work: { count: 0, days: 0 },
-  follow: { count: 0, days: 0 },
-  rehab: { count: 0, days: 0 },
-  total: { count: 0, days: 0 },
-  late: { count: 0, days: 0 },
-  outOfArea: { count: 0, hours: 0, days: 0 }
-});
-
 const POSITION_OPTIONS = [
   'ผู้อำนวยการ',
   'รองผู้อำนวยการ',
@@ -353,58 +335,23 @@ const PersonnelManager = ({ employeesData, setEmployeesData }) => {
       safeAlert(`⚠️ ${blockedReason}`);
       return;
     }
-    // Not just roster max + 1: an id a login still points at must stay unused.
-    const newId = nextEmployeeId(employeesData, users);
-    const newEmp = {
-      id: newId,
-      name: data.name,
-      position: data.position,
-      location: data.location,
-      phone: data.phone,
-      email: data.email,
-      leaves: {
-        all: createEmptyLeave(30),
-        january: createEmptyLeave(30), february: createEmptyLeave(30), march: createEmptyLeave(30),
-        april: createEmptyLeave(30), may: createEmptyLeave(30), june: createEmptyLeave(30),
-        july: createEmptyLeave(30), august: createEmptyLeave(30), september: createEmptyLeave(30),
-        october: createEmptyLeave(30), november: createEmptyLeave(30), december: createEmptyLeave(30)
-      }
-    };
-
-    const nextEmployees = [...employeesData, newEmp];
-    setEmployeesData(nextEmployees);
-
-    // Save directly to cloud app_state immediately
+    let added;
     try {
-      await writeRosterToCloud(serializeEmployeesForCloud(nextEmployees));
+      added = await addEmployeeToRoster({
+        details: { name: data.name, position: data.position, location: data.location, phone: data.phone, email: data.email },
+        roster: employeesData,
+        users
+      });
     } catch (e) {
-      console.error('Failed to sync app_state on add', e);
+      console.error('Failed to add employee', e);
+      safeAlert(`❌ ยังไม่ได้เพิ่มบุคลากร: ${e.message}`);
+      return;
     }
-
-    const cfg = getSupabaseConfig();
-    if (cfg && cfg.url && cfg.key) {
-      try {
-        const table = cfg.employeesTable || 'employees';
-        const cols = cfg.supabaseColumns || { id: 'id', fullName: 'full_name', position: 'position', location: 'location' };
-        await fetch(`${cfg.url}/rest/v1/${table}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'apikey': cfg.key, 'Authorization': `Bearer ${cfg.key}` },
-          body: JSON.stringify({
-            [cols.id]: newId, [cols.fullName]: newEmp.name,
-            [cols.position]: newEmp.position, [cols.location]: newEmp.location
-          })
-        });
-        await fetch(`${cfg.url}/rest/v1/leave_balances`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'apikey': cfg.key, 'Authorization': `Bearer ${cfg.key}` },
-          body: JSON.stringify({ employee_id: newId, sick_remaining: 30, personal_remaining: 45, maternity_remaining: 90, vacation_remaining: 30, ordination_remaining: 120 })
-        }).catch(() => {});
-      } catch (err) { console.error('Supabase add failed', err); }
-    }
+    setEmployeesData(added.roster);
 
     setShowModal(false);
     setEditTarget(null);
-    showSuccess(`✅ เพิ่มบุคลากร "${newEmp.name}" เรียบร้อยแล้ว!`);
+    showSuccess(`✅ เพิ่มบุคลากร "${added.employee.name}" เรียบร้อยแล้ว!`);
   };
 
   // ── EDIT Employee ─────────────────────────────────────
@@ -455,30 +402,12 @@ const PersonnelManager = ({ employeesData, setEmployeesData }) => {
     const emp = employeesData.find(e => e.id === empId);
     if (!emp) return;
 
-    const nextEmployees = employeesData.filter(e => e.id !== empId);
-    setEmployeesData(nextEmployees);
-
-    // Save directly to cloud app_state immediately
     try {
-      await writeRosterToCloud(serializeEmployeesForCloud(nextEmployees));
+      setEmployeesData(await removeEmployeeFromRoster({ employee: emp, roster: employeesData }));
     } catch (e) {
-      console.error('Failed to sync app_state on delete', e);
-    }
-
-    const cfg = getSupabaseConfig();
-    if (cfg && cfg.url && cfg.key) {
-      try {
-        const table = cfg.employeesTable || 'employees';
-        const cols = cfg.supabaseColumns || { id: 'id' };
-        await fetch(`${cfg.url}/rest/v1/${table}?${cols.id}=eq.${empId}`, {
-          method: 'DELETE',
-          headers: { 'apikey': cfg.key, 'Authorization': `Bearer ${cfg.key}` }
-        });
-        await fetch(`${cfg.url}/rest/v1/leave_balances?employee_id=eq.${empId}`, {
-          method: 'DELETE',
-          headers: { 'apikey': cfg.key, 'Authorization': `Bearer ${cfg.key}` }
-        }).catch(() => {});
-      } catch (err) { console.error('Supabase delete failed', err); }
+      console.error('Failed to remove employee', e);
+      safeAlert(`❌ ยังไม่ได้ลบบุคลากร: ${e.message}`);
+      return;
     }
 
     setDeleteConfirmId(null);

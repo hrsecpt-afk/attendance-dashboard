@@ -3,6 +3,7 @@ import { readSession } from '../utils/authSession.js';
 import PrintableDutyPdf from './PrintableDutyPdf';
 import { useAuth } from '../context/AuthContext';
 import { getSupabaseConfig } from '../config/supabaseConfig.js';
+import { canManageRequest } from '../utils/requestOwner.js';
 
 const safeConfirm = (msg) => {
   if (window.navigator.webdriver) return true;
@@ -16,12 +17,6 @@ const safeAlert = (msg) => {
 
 // ─── Status helpers ────────────────────────────────────────────────────────
 const isUuidValue = (value) => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(value || ''));
-
-const cleanPersonName = (n) => String(n || '')
-  .replace(/\s*[([（].*?[)\]）]\s*/g, '')
-  .replace(/^(ว่าที่ร้อยตรีหญิง|ว่าที่ร้อยตรี|ว่าที่ร\.ต\.|นาย|นางสาว|นาง|ดร\.|ครูผู้ช่วย|ครู|ผอ\.|ผู้อำนวยการ)\s*/, '')
-  .replace(/\s+/g, '')
-  .toLowerCase();
 
 const STATUS_META = {
   draft:     { label: 'ร่างคำขอ',         color: '#94a3b8', bg: 'rgba(148,163,184,0.12)', border: 'rgba(148,163,184,0.3)' },
@@ -860,6 +855,7 @@ const DutyOutsideSystem = ({ employeesData, setEmployeesData }) => {
   };
 
   const handleCancelRequest = async (requestId) => {
+    if (!canManage(requests.find(r => r.id === requestId))) return;
     if (!safeConfirm('ยืนยันยกเลิกคำขอนี้?')) return;
     setLoading(true);
     try {
@@ -886,6 +882,7 @@ const DutyOutsideSystem = ({ employeesData, setEmployeesData }) => {
   };
 
   const handleMarkCompleted = async (requestId) => {
+    if (!canManage(requests.find(r => r.id === requestId))) return;
     if (!safeConfirm('ยืนยันเปลี่ยนสถานะเป็น "เสร็จสิ้นภารกิจ"?')) return;
     setLoading(true);
     try {
@@ -912,6 +909,7 @@ const DutyOutsideSystem = ({ employeesData, setEmployeesData }) => {
   };
 
   const handleResubmitDraft = async (requestId) => {
+    if (!canManage(requests.find(r => r.id === requestId))) return;
     if (!safeConfirm(`ส่งร่างคำขอนี้เพื่อรออนุมัติ?`)) return;
     const req = requests.find(r => r.id === requestId);
     if (!req) return;
@@ -949,23 +947,20 @@ const DutyOutsideSystem = ({ employeesData, setEmployeesData }) => {
     }
   };
 
-  const myRequests = useMemo(() => {
-    if (currentUser && currentUser.role === 'user' && currentUser.employeeId) {
-      return requests.filter(r => String(r.employee_id) === String(currentUser.employeeId));
-    }
-    return requests;
-  }, [requests, currentUser]);
+  // Everybody's requests for admin and director, a teacher's own otherwise.
+  const rosterName = useMemo(
+    () => employeesData.find(e => String(e.id) === String(currentUser?.employeeId))?.name,
+    [employeesData, currentUser]
+  );
+  const canManage = (request) => canManageRequest(request, currentUser, rosterName);
+  const myRequests = useMemo(
+    () => requests.filter(r => canManageRequest(r, currentUser, rosterName)),
+    [requests, currentUser, rosterName]
+  );
 
   // ── Filtered data ────────────────────────────────────────────────────────
   const filteredRequests = useMemo(() => {
-    return requests.filter(r => {
-      if (currentUser && currentUser.role === 'user') {
-        const matchesId = r.employee_id != null && currentUser.employeeId != null && String(r.employee_id) === String(currentUser.employeeId);
-        const cleanU = cleanPersonName(currentUser.displayName || '');
-        const cleanR = cleanPersonName(r.employee_name || '');
-        const matchesName = cleanU && cleanR && (cleanR === cleanU || cleanR.includes(cleanU) || cleanU.includes(cleanR));
-        if (!matchesId && !matchesName) return false;
-      }
+    return myRequests.filter(r => {
       if (filterName && !r.employee_name?.includes(filterName) && !r.position?.includes(filterName)) return false;
       if (filterStatus !== 'all' && r.status !== filterStatus) return false;
       if (filterType !== 'all' && r.duty_type !== filterType) return false;
@@ -975,7 +970,7 @@ const DutyOutsideSystem = ({ employeesData, setEmployeesData }) => {
       }
       return true;
     });
-  }, [requests, filterName, filterStatus, filterType, filterMonth, currentUser]);
+  }, [myRequests, filterName, filterStatus, filterType, filterMonth]);
 
   // ── Today's count ────────────────────────────────────────────────────────
   const todayStr = new Date().toISOString().slice(0, 10);
@@ -1283,7 +1278,7 @@ const DutyOutsideSystem = ({ employeesData, setEmployeesData }) => {
       {activeTab === 'history' && (
         <div className="glass-panel animate-fade-in" style={{ padding: '24px' }}>
           <h2 style={{ fontSize: '1.1rem', fontWeight: 700, marginBottom: '20px' }}>🕒 ประวัติและสถานะคำขอออกนอกสถานที่</h2>
-          {requests.length === 0 ? (
+          {myRequests.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-muted)' }}>📭 ยังไม่มีข้อมูลในระบบ</div>
           ) : (
             <div style={{ overflowX: 'auto' }}>
@@ -1296,7 +1291,7 @@ const DutyOutsideSystem = ({ employeesData, setEmployeesData }) => {
                   </tr>
                 </thead>
                 <tbody>
-                  {requests.map(req => (
+                  {myRequests.map(req => (
                     <tr key={req.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
                       <td style={{ padding: '12px 8px', color: 'var(--text-muted)' }}>{new Date(req.created_at).toLocaleDateString('th-TH', { day: 'numeric', month: 'short' })}</td>
                       <td style={{ padding: '12px 8px' }}><span style={{ background: 'rgba(159,122,234,0.1)', color: 'var(--primary)', padding: '2px 8px', borderRadius: '6px', fontSize: '0.72rem' }}>{req.duty_type}</span></td>

@@ -1,6 +1,9 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { restoreSettingsFromCloud } from './utils/cloudSettings.js';
 import { getAppState, readAppStateForUpdate } from './utils/appState.js';
+import { currentFiscalYear, fiscalYearOptions } from './utils/fiscalYear.js';
+import { addEmployeeToRoster, removeEmployeeFromRoster } from './utils/rosterEdits.js';
+import { loadRemoved, removedNameKeys } from './utils/removedEmployees.js';
 import { writeRosterToCloud, markRosterConfirmed, decideRosterLoad, rosterEditBlockedReason } from './utils/rosterGuard.js';
 import { getSupabaseConfig, getMainSupabaseConfig, SUPABASE_CONFIG } from './config/supabaseConfig.js';
 import {
@@ -227,7 +230,8 @@ const buildEmptyLeaveYear = () => {
 // `alreadyEnrolled` carries names added earlier in this session, so a refresh
 // that races the cloud write cannot enrol the same person twice. `users` is
 // there so an id a login still points at is never handed to someone new.
-const buildNewEmployeesFromScan = (scanEmployees, roster, alreadyEnrolled, users) => {
+// `removedNames`: people an admin took off the roster, who stay off it.
+const buildNewEmployeesFromScan = (scanEmployees, roster, alreadyEnrolled, users, removedNames) => {
   const known = new Set(roster.map(e => cleanNameForMatch(e.name)));
   let nextId = nextEmployeeId(roster, users) - 1;
 
@@ -236,7 +240,7 @@ const buildNewEmployeesFromScan = (scanEmployees, roster, alreadyEnrolled, users
     if (EXCLUDED_SCAN_IDS.has(String(scanEmp.id))) return;
     const name = tidyScanName(scanEmp.full_name);
     const key = cleanNameForMatch(name);
-    if (!key || known.has(key) || alreadyEnrolled.has(key) || EXCLUDED_SCAN_NAMES.has(key)) return;
+    if (!key || known.has(key) || alreadyEnrolled.has(key) || removedNames.has(key) || EXCLUDED_SCAN_NAMES.has(key)) return;
 
     known.add(key);
     alreadyEnrolled.add(key);
@@ -278,7 +282,7 @@ function App() {
   const { currentUser, logout, users, usersLoaded, updateUsers, updateProfile } = useAuth();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isInitialLoadCompleted, setIsInitialLoadCompleted] = useState(false);
-  const [selectedYear, setSelectedYear] = useState('2569');
+  const [selectedYear, setSelectedYear] = useState(() => currentFiscalYear());
 
   const [employeesData, setEmployeesData] = useState(() => {
     // Supabase is the source of truth. This bundled dataset is only a
@@ -591,8 +595,14 @@ function App() {
                 setRosterLoadError('');
                 // Anyone registered for face-scan but missing from the cloud
                 // roster is a new hire - enrol them and give them a login.
-                const newHires = (dbEmps && dbEmps.length > 0 && usersLoadedRef.current) ? buildNewEmployeesFromScan(
-                  dbEmps, parsed, enrolledScanNamesRef.current, usersRef.current
+                // Without the list of removed people nobody is enrolled this
+                // time: they would come back. The next refresh tries again.
+                const removedNames = await loadRemoved().then(removedNameKeys).catch(e => {
+                  console.error('Skipping automatic enrolment', e);
+                  return null;
+                });
+                const newHires = (dbEmps && dbEmps.length > 0 && usersLoadedRef.current && removedNames) ? buildNewEmployeesFromScan(
+                  dbEmps, parsed, enrolledScanNamesRef.current, usersRef.current, removedNames
                 ) : [];
 
                 if (newHires.length > 0 && cfg?.url && cfg?.key) {
@@ -866,80 +876,21 @@ function App() {
       return;
     }
 
-    // Not just roster max + 1 (which was also NaN once a uuid id was present):
-    // an id a login still points at must stay unused.
-    const newId = nextEmployeeId(employeesData, users);
-    const newEmp = {
-      id: newId,
-      name: newEmpName.trim(),
-      position: newEmpPos.trim() || 'ครู',
-      location: newEmpLoc.trim() || 'ศูนย์การศึกษาพิเศษฯ',
-      leaves: {
-        all: createEmptyLeave(30),
-        january: createEmptyLeave(30),
-        february: createEmptyLeave(30),
-        march: createEmptyLeave(30),
-        april: createEmptyLeave(30),
-        may: createEmptyLeave(30),
-        june: createEmptyLeave(30),
-        july: createEmptyLeave(30),
-        august: createEmptyLeave(30),
-        september: createEmptyLeave(30),
-        october: createEmptyLeave(30),
-        november: createEmptyLeave(30),
-        december: createEmptyLeave(30)
-      }
-    };
-
-    const nextEmployees = [...employeesData, newEmp];
-    setEmployeesData(nextEmployees);
-
-    // Save directly to cloud app_state immediately
     try {
-      await writeRosterToCloud(serializeEmployeesForCloud(nextEmployees));
+      const { roster } = await addEmployeeToRoster({
+        details: {
+          name: newEmpName.trim(),
+          position: newEmpPos.trim() || 'ครู',
+          location: newEmpLoc.trim() || 'ศูนย์การศึกษาพิเศษฯ'
+        },
+        roster: employeesData,
+        users
+      });
+      setEmployeesData(roster);
     } catch (e) {
-      console.error('Failed to sync app_state on add', e);
-    }
-
-    // Also persist to Main Supabase tables
-    const mainCfg = getMainSupabaseConfig();
-    if (mainCfg && mainCfg.url && mainCfg.key) {
-      try {
-        await fetch(`${mainCfg.url}/rest/v1/employees`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'apikey': mainCfg.key,
-            'Authorization': `Bearer ${mainCfg.key}`
-          },
-          body: JSON.stringify({
-            id: newId,
-            full_name: newEmp.name,
-            position: newEmp.position,
-            location: newEmp.location
-          })
-        });
-
-        // write initial empty balances in Supabase
-        await fetch(`${mainCfg.url}/rest/v1/leave_balances`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'apikey': mainCfg.key,
-            'Authorization': `Bearer ${mainCfg.key}`
-          },
-          body: JSON.stringify({
-            employee_id: newId,
-            sick_remaining: 30,
-            personal_remaining: 45,
-            maternity_remaining: 90,
-            vacation_remaining: 30,
-            ordination_remaining: 120
-          })
-        }).catch(err => console.error(err));
-      } catch (err) {
-        console.error("Supabase write failed", err);
-      }
+      console.error('Failed to add employee', e);
+      safeAlert(`❌ ยังไม่ได้เพิ่มบุคลากร: ${e.message}`);
+      return;
     }
 
     setNewEmpName('');
@@ -962,40 +913,13 @@ function App() {
       return;
     }
 
-    const nextEmployees = employeesData.filter(e => e.id !== empId);
-    setEmployeesData(nextEmployees);
-
-    // Save directly to cloud app_state immediately
     try {
-      await writeRosterToCloud(serializeEmployeesForCloud(nextEmployees));
+      setEmployeesData(await removeEmployeeFromRoster({ employee: emp, roster: employeesData }));
     } catch (e) {
-      console.error('Failed to sync app_state on delete', e);
+      console.error('Failed to remove employee', e);
+      safeAlert(`❌ ยังไม่ได้ลบบุคลากร: ${e.message}`);
+      return;
     }
-
-    // Also persist delete to Main Supabase tables
-    const mainCfg = getMainSupabaseConfig();
-    if (mainCfg && mainCfg.url && mainCfg.key) {
-      try {
-        await fetch(`${mainCfg.url}/rest/v1/employees?id=eq.${empId}`, {
-          method: 'DELETE',
-          headers: {
-            'apikey': mainCfg.key,
-            'Authorization': `Bearer ${mainCfg.key}`
-          }
-        });
-        await fetch(`${mainCfg.url}/rest/v1/leave_balances?employee_id=eq.${empId}`, {
-          method: 'DELETE',
-          headers: {
-            'apikey': mainCfg.key,
-            'Authorization': `Bearer ${mainCfg.key}`
-          }
-        }).catch(() => {});
-      } catch (err) {
-        console.error("Supabase delete failed", err);
-      }
-    }
-
-    setEmployeesData(prev => prev.filter(e => e.id !== empId));
     safeAlert('🗑️ ลบข้อมูลบุคลากรเรียบร้อยแล้ว!');
   };
 
@@ -1434,7 +1358,7 @@ function App() {
       <header className={`dashboard-header animate-fade-in ${activeView === VIEWS.PRINT_SUMMARY ? 'no-print' : ''}`} style={{ position: 'relative' }}>
         <div className="title-section">
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '4px' }}>
-            <h1 style={{ margin: 0 }}>ระบบรายงานสถิติการปฏิบัติงานและการลา ({activeView === VIEWS.STATS_SUMMARY ? `ปีงบประมาณ ${selectedYear}` : activeMonthLabel})</h1>
+            <h1 style={{ margin: 0 }}>ระบบรายงานสถิติการปฏิบัติงานและการลา ({activeView === VIEWS.STATS_SUMMARY || activeMonth === 'all' ? `ปีงบประมาณ ${selectedYear}` : `${activeMonthLabel} · ปีงบ ${selectedYear}`})</h1>
             <span style={{ background: 'rgba(159, 122, 234, 0.15)', color: 'var(--primary)', border: '1px solid rgba(159, 122, 234, 0.3)', padding: '4px 10px', borderRadius: '8px', fontSize: '0.72rem', fontWeight: 'bold' }}>
               💻 พัฒนาระบบโดย นายณัฐิวุฒิ พลนาคู
             </span>
@@ -1732,6 +1656,16 @@ function App() {
       {/* ============================================================ Month Selector Tabs */}
       {activeView !== VIEWS.DAILY_REPORT && activeView !== VIEWS.STATS_SUMMARY && activeView !== VIEWS.PRINT_SUMMARY && activeView !== VIEWS.LEAVE_SYSTEM && activeView !== VIEWS.OUT_OF_OFFICE && activeView !== VIEWS.PERSONNEL && activeView !== VIEWS.MY_DASHBOARD && (
         <div className="month-selector-container animate-fade-in">
+          <select
+            aria-label="ปีงบประมาณ"
+            className="month-tab"
+            value={selectedYear}
+            onChange={e => handleYearChange(e.target.value)}
+          >
+            {fiscalYearOptions().map(year => (
+              <option key={year} value={year}>ปีงบประมาณ {year}</option>
+            ))}
+          </select>
           {monthsList.map(month => (
             <button
               key={month.key}
@@ -1746,7 +1680,7 @@ function App() {
 
       {/* ============================================================ Main Content */}
       {activeView === VIEWS.MY_DASHBOARD ? (
-        <MyDashboard currentUser={currentUser} employeesData={employeesData} overridesVersion={overridesVersion} />
+        <MyDashboard currentUser={currentUser} employeesData={overriddenEmployeesData} overridesVersion={overridesVersion} />
       ) : activeView === VIEWS.DASHBOARD ? (
         <>
           <OverviewCards data={filteredAndSortedData} />

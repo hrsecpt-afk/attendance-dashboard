@@ -4,6 +4,7 @@ import { pushDailyOverrides, fetchCloudDay, OVERRIDES_KEY } from '../utils/daily
 import { isRosterConfirmed } from '../utils/rosterGuard.js';
 import { buildAttendanceLogRows } from '../utils/attendanceLogs.js';
 import { statusesFromScans, leavesOnDay } from '../utils/dayStatuses.js';
+import { timeForStatus } from '../utils/checkInTimes.js';
 import { getSupabaseConfig, getMainSupabaseConfig } from '../config/supabaseConfig.js';
 
 // Helper to classify positions into the template categories
@@ -79,6 +80,9 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
   const [search, setSearch] = useState('');
   const [attendanceStatuses, setAttendanceStatuses] = useState({});
   const [checkInTimes, setCheckInTimes] = useState({});
+  // The day's times as loaded (scans or the saved report) or typed in, so that
+  // correcting a status brings the real time back.
+  const knownTimesRef = useRef({});
   
   // Signature States
   const [signeePersonnelHead, setSigneePersonnelHead] = useState('นายโกสินทร์ ยังมี');
@@ -119,37 +123,6 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
   // resetting it could overwrite a report someone else already saved.
   const [cloudReadFailedDate, setCloudReadFailedDate] = useState(null);
 
-  // Helper to generate realistic check-in times
-  const generateRandomTime = (type) => {
-    const pad = (n) => String(n).padStart(2, '0');
-    
-    if (type === 'normal') {
-      const weights = [0.15, 0.75, 0.1]; // 7am is most common
-      const r = Math.random();
-      let h = 7;
-      if (r < weights[0]) h = 6;
-      else if (r > weights[0] + weights[1]) h = 8;
-      
-      let m = 0;
-      let s = Math.floor(Math.random() * 60);
-      
-      if (h === 6) {
-        m = Math.floor(Math.random() * 15) + 45; // 06:45 to 06:59
-      } else if (h === 7) {
-        m = Math.floor(Math.random() * 60); // 07:00 to 07:59
-      } else if (h === 8) {
-        m = Math.floor(Math.random() * 14); // 08:00 to 08:14
-      }
-      return `${pad(h)}:${pad(m)}:${pad(s)}`;
-    } else if (type === 'late') {
-      const h = 8;
-      const m = Math.floor(Math.random() * 25) + 15; // 08:15 to 08:40
-      const s = Math.floor(Math.random() * 60);
-      return `${pad(h)}:${pad(m)}:${pad(s)}`;
-    }
-    return '-';
-  };
-
   // Sync / Initialize attendance status and check-in times maps from local employees
   const resetLocalData = () => {
     const initialStatuses = {};
@@ -160,18 +133,20 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
     });
     setAttendanceStatuses(initialStatuses);
     setCheckInTimes(initialTimes);
+    knownTimesRef.current = {};
   };
 
-  // Reset all employees to present with normal check-in times
+  // Reset all employees to present, without check-in times: nobody scanned.
   const resetToPresent = () => {
     const initialStatuses = {};
     const initialTimes = {};
     employeesData.forEach(emp => {
       initialStatuses[emp.id] = 'present';
-      initialTimes[emp.id] = generateRandomTime('normal');
+      initialTimes[emp.id] = '-';
     });
     setAttendanceStatuses(initialStatuses);
     setCheckInTimes(initialTimes);
+    knownTimesRef.current = {};
   };
 
   // The roster arrives in stages (bundled list, then the cloud snapshot, then
@@ -266,6 +241,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
 
       setAttendanceStatuses(newStatuses);
       setCheckInTimes(newTimes);
+      knownTimesRef.current = newTimes;
 
       // Auto-save to daily overrides to sync with the stats and report pages.
       // Not while the roster is a stand-in: statuses are keyed by employee id,
@@ -364,6 +340,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
   const showSavedDay = (entry) => {
     setAttendanceStatuses(entry.statuses || {});
     setCheckInTimes(entry.times || {});
+    knownTimesRef.current = entry.times || {};
     if (entry.signeePersonnelHead) setSigneePersonnelHead(entry.signeePersonnelHead);
     if (entry.signeePersonnelStaff) setSigneePersonnelStaff(entry.signeePersonnelStaff);
     if (entry.signeeDirector) setSigneeDirector(entry.signeeDirector);
@@ -398,6 +375,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
       // replaced by raw scans.
       setAttendanceStatuses({});
       setCheckInTimes({});
+      knownTimesRef.current = {};
       setCloudReadFailedDate(targetDate);
       setApiStatus(CLOUD_READ_FAILED_MSG);
       return;
@@ -622,20 +600,15 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
       [empId]: status
     }));
 
-    setCheckInTimes(prev => {
-      let newTime = '-';
-      if (status === 'present') newTime = generateRandomTime('normal');
-      else if (status === 'late') newTime = generateRandomTime('late');
-      else if (status === 'absent') newTime = '-';
-      return {
-        ...prev,
-        [empId]: newTime
-      };
-    });
+    setCheckInTimes(prev => ({
+      ...prev,
+      [empId]: timeForStatus(status, knownTimesRef.current[empId])
+    }));
   };
 
   // Handle manual time change
   const handleTimeChange = (empId, value) => {
+    knownTimesRef.current = { ...knownTimesRef.current, [empId]: (value || '').trim() || '-' };
     setCheckInTimes(prev => ({
       ...prev,
       [empId]: value
@@ -696,7 +669,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
           newTimes[emp.id] = '-';
         } else if (l.late.count > 5) {
           newStatuses[emp.id] = 'late';
-          newTimes[emp.id] = generateRandomTime('late');
+          newTimes[emp.id] = '-';
         } else if (l.sick.days > 5) {
           newStatuses[emp.id] = 'sick';
           newTimes[emp.id] = '-';
@@ -705,7 +678,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
           newTimes[emp.id] = '-';
         } else {
           newStatuses[emp.id] = 'present';
-          newTimes[emp.id] = generateRandomTime('normal');
+          newTimes[emp.id] = '-';
         }
       });
       setAttendanceStatuses(newStatuses);
