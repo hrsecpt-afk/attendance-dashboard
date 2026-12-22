@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { fiscalYearOptions } from '../utils/fiscalYear.js';
 
 const FISCAL_MONTHS = [
   { key: 'october', label: 'ต.ค.', fullLabel: 'ตุลาคม' },
@@ -241,9 +242,9 @@ export default function LeaveSummaryDashboard({
               outline: 'none'
             }}
           >
-            <option value="2568">ปีงบประมาณ 2568</option>
-            <option value="2569">ปีงบประมาณ 2569</option>
-            <option value="2570">ปีงบประมาณ 2570</option>
+            {fiscalYearOptions().map(year => (
+              <option key={year} value={year}>ปีงบประมาณ {year}</option>
+            ))}
           </select>
         </div>
       </div>

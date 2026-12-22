@@ -13,6 +13,13 @@ import { uploadAttachment } from '../utils/cloudinaryUpload.js';
 import { useAuth } from '../context/AuthContext';
 import HolidayCalendar, { loadHolidays, countWorkingDays } from './HolidayCalendar';
 import { getSupabaseConfig } from '../config/supabaseConfig.js';
+import { currentFiscalYear, fiscalYearOf } from '../utils/fiscalYear.js';
+import { rosterEditBlockedReason } from '../utils/rosterGuard.js';
+import { addEmployeeToRoster, removeEmployeeFromRoster } from '../utils/rosterEdits.js';
+import {
+  DEFAULT_QUOTA, leaveField, quotaFor, customQuotaFor, withEmployeeQuota, withQuotaForAll,
+  mergeRequests, remainingBalances, fetchApprovedLeave, loadQuotas, updateQuotas,
+} from '../utils/leaveBalances.js';
 
 const safeConfirm = (msg) => {
   if (window.navigator.webdriver) return true;
@@ -46,39 +53,11 @@ const cleanPersonName = (name) => {
 
 const isUuidValue = (value) => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(value || ''));
 
-const DEFAULT_BALANCE = { sick: 30, personal: 45, maternity: 90, vacation: 30, ordination: 120 };
-
-const BALANCE_COLUMN_MAP = {
-  sick: 'sick_remaining',
-  personal: 'personal_remaining',
-  maternity: 'maternity_remaining',
-  vacation: 'vacation_remaining',
-  ordination: 'ordination_remaining'
-};
-
-const createEmptyLeave = (vacationRemaining = 30) => ({
-  sick: { count: 0, days: 0 },
-  vacation: { count: 0, days: 0, remaining: vacationRemaining },
-  personal: { count: 0, days: 0 },
-  absent: 0,
-  maternity: { count: 0, days: 0 },
-  wifeAssist: { count: 0, days: 0 },
-  ordination: { count: 0, days: 0 },
-  military: { count: 0, days: 0 },
-  study: { count: 0, days: 0 },
-  work: { count: 0, days: 0 },
-  follow: { count: 0, days: 0 },
-  rehab: { count: 0, days: 0 },
-  total: { count: 0, days: 0 },
-  late: { count: 0, days: 0 },
-  outOfArea: { count: 0, hours: 0, days: 0 },
-});
-
 const generateApprovalToken = () => Math.random().toString(36).substring(2) + Date.now().toString(36);
 const generateLocalLeaveId = () => `local-${Date.now()}`;
 
 const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
-  const { currentUser } = useAuth();
+  const { currentUser, users, usersLoaded } = useAuth();
   const [role, setRole] = useState(() => {
     // Lock or set default role based on current user session role
     if (currentUser?.role === 'director') return 'director';
@@ -113,20 +92,16 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
   // before that `requests` may be this browser's cached copy, whose statuses
   // can be out of date.
   const [requestsFetched, setRequestsFetched] = useState(false);
-  const [balances, setBalances] = useState({});
+  // Entitlements, and approved leave beyond what `requests` holds (it stops at
+  // the newest 200). What is left is worked out from these: see leaveBalances.js.
+  const [quotas, setQuotas] = useState(null); // null until read from the cloud
+  const [approvedLeave, setApprovedLeave] = useState([]);
   const [activePrintRequest, setActivePrintRequest] = useState(null);
 
   // Supabase Config states
   const [supabaseUrl, setSupabaseUrl] = useState('');
   const [supabaseKey, setSupabaseKey] = useState('');
   const [supabaseConnected, setSupabaseConnected] = useState(false);
-  const supabaseTable = 'employees';
-  const supabaseColumns = {
-    id: 'id',
-    fullName: 'full_name',
-    position: 'position',
-    location: 'department',
-  };
 
   // Telegram Config states
   const [telegramToken, setTelegramToken] = useState(() => localStorage.getItem('leave_telegram_bot_token') || '');
@@ -214,9 +189,9 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
 
   // Quota Editing States
   const [editingEmpId, setEditingEmpId] = useState(null);
-  const [editForm, setEditForm] = useState({ sick: 30, personal: 45, maternity: 90, vacation: 30, ordination: 120 });
+  const [editForm, setEditForm] = useState(DEFAULT_QUOTA);
   const [showBatchForm, setShowBatchForm] = useState(false);
-  const [batchForm, setBatchForm] = useState({ sick: 30, personal: 45, maternity: 90, vacation: 30, ordination: 120 });
+  const [batchForm, setBatchForm] = useState(DEFAULT_QUOTA);
 
   // History Filter States
   const [historySearchName, setHistorySearchName] = useState('');
@@ -239,6 +214,17 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
   // Public Holidays (loaded from localStorage, seeded with 2025 defaults)
   const [holidays, setHolidays] = useState(() => loadHolidays());
 
+  // What everybody has left: this fiscal year for the admin's table, and the
+  // year the requested leave falls in for the form.
+  const thisYear = Number(currentFiscalYear());
+  const balanceYear = fiscalYearOf(startDate) || thisYear;
+  const [balances, currentBalances] = useMemo(() => {
+    const all = mergeRequests(approvedLeave, requests);
+    const forYear = (fiscalYear) => remainingBalances({ employees: employeesData, requests: all, quotas, fiscalYear });
+    const current = forYear(thisYear);
+    return [balanceYear === thisYear ? current : forYear(balanceYear), current];
+  }, [approvedLeave, requests, employeesData, quotas, balanceYear, thisYear]);
+
   const handleAddEmployee = async (e) => {
     e.preventDefault();
     if (!newEmpName.trim()) {
@@ -246,84 +232,27 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
       return;
     }
 
-    const newId = employeesData.length > 0 ? Math.max(...employeesData.map(emp => emp.id)) + 1 : 1;
-    const newEmp = {
-      id: newId,
-      name: newEmpName.trim(),
-      position: newEmpPos.trim() || 'พนักงาน',
-      location: newEmpLoc.trim() || 'ศูนย์การศึกษาพิเศษฯ',
-      leaves: {
-        all: createEmptyLeave(newEmpVacation),
-        january: createEmptyLeave(newEmpVacation),
-        february: createEmptyLeave(newEmpVacation),
-        march: createEmptyLeave(newEmpVacation),
-        april: createEmptyLeave(newEmpVacation),
-        may: createEmptyLeave(newEmpVacation),
-        june: createEmptyLeave(newEmpVacation),
-        july: createEmptyLeave(newEmpVacation),
-        august: createEmptyLeave(newEmpVacation),
-        september: createEmptyLeave(newEmpVacation),
-        october: createEmptyLeave(newEmpVacation),
-        november: createEmptyLeave(newEmpVacation),
-        december: createEmptyLeave(newEmpVacation)
-      }
-    };
+    const blockedReason = rosterEditBlockedReason({ needsUsers: true, usersLoaded });
+    if (blockedReason) {
+      safeAlert(`⚠️ ${blockedReason}`);
+      return;
+    }
 
     setLoading(true);
     try {
-      if (supabaseConnected) {
-        // Send to Supabase 'employees' table
-        const res = await fetch(`${supabaseUrl}/rest/v1/${supabaseTable}`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'apikey': supabaseKey,
-            'Authorization': `Bearer ${supabaseKey}`
-          },
-          body: JSON.stringify({
-            [supabaseColumns.id]: newId,
-            [supabaseColumns.fullName]: newEmp.name,
-            [supabaseColumns.position]: newEmp.position,
-            [supabaseColumns.location]: newEmp.location
-          })
-        });
-        if (!res.ok) throw new Error(await res.text());
-
-        // Send to Supabase 'leave_balances' table
-        await fetch(`${supabaseUrl}/rest/v1/leave_balances`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'apikey': supabaseKey,
-            'Authorization': `Bearer ${supabaseKey}`
-          },
-          body: JSON.stringify({
-            employee_id: newId,
-            sick_remaining: 30,
-            personal_remaining: 45,
-            maternity_remaining: 90,
-            vacation_remaining: newEmpVacation,
-            ordination_remaining: 120
-          })
-        });
-
-        await fetchSupabaseBalances();
-      } else {
-        // Local Save balance
-        const updatedBals = { ...balances };
-        updatedBals[newId] = {
-          sick: 30,
-          personal: 45,
-          maternity: 90,
-          vacation: newEmpVacation,
-          ordination: 120
-        };
-        setBalances(updatedBals);
-        localStorage.setItem('attendance_dashboard_leave_balances', JSON.stringify(updatedBals));
+      const { employee, roster } = await addEmployeeToRoster({
+        details: {
+          name: newEmpName.trim(),
+          position: newEmpPos.trim() || 'พนักงาน',
+          location: newEmpLoc.trim() || 'ศูนย์การศึกษาพิเศษฯ'
+        },
+        roster: employeesData,
+        users
+      });
+      setEmployeesData(roster);
+      if (newEmpVacation !== DEFAULT_QUOTA.vacation) {
+        setQuotas(await updateQuotas(q => withEmployeeQuota(q, employee.id, { ...quotaFor(q, employee.id), vacation: newEmpVacation })));
       }
-
-      // Add to React state employeesData
-      setEmployeesData(prev => [...prev, newEmp]);
 
       // Reset form fields
       setNewEmpName('');
@@ -344,37 +273,16 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
       return;
     }
 
+    const blockedReason = rosterEditBlockedReason();
+    if (blockedReason) {
+      safeAlert(`⚠️ ${blockedReason}`);
+      return;
+    }
+
     setLoading(true);
     try {
-      if (supabaseConnected) {
-        // Delete from Supabase 'employees' table
-        const res = await fetch(`${supabaseUrl}/rest/v1/${supabaseTable}?${supabaseColumns.id}=eq.${empId}`, {
-          method: 'DELETE',
-          headers: {
-            'apikey': supabaseKey,
-            'Authorization': `Bearer ${supabaseKey}`
-          }
-        });
-        if (!res.ok) throw new Error(await res.text());
-
-        // Re-load balances and requests from Supabase
-        await fetchSupabaseBalances();
-        await fetchSupabaseRequests();
-      } else {
-        // Remove balance locally
-        const updatedBals = { ...balances };
-        delete updatedBals[empId];
-        setBalances(updatedBals);
-        localStorage.setItem('attendance_dashboard_leave_balances', JSON.stringify(updatedBals));
-
-        // Remove leave requests matching this employee
-        const updatedRequests = requests.filter(r => r.employee_id !== empId);
-        setRequests(updatedRequests);
-        localStorage.setItem('attendance_dashboard_leave_requests', JSON.stringify(updatedRequests));
-      }
-
-      // Remove from employeesData React state
-      setEmployeesData(prev => prev.filter(emp => emp.id !== empId));
+      const employee = employeesData.find(emp => emp.id === empId);
+      setEmployeesData(await removeEmployeeFromRoster({ employee, roster: employeesData }));
       alert('🗑️ ลบข้อมูลบุคลากรเรียบร้อยแล้ว!');
     } catch (err) {
       alert(`❌ ลบข้อมูลบุคลากรล้มเหลว: ${err.message}`);
@@ -383,39 +291,13 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     }
   };
 
+  const quotaFromForm = (form) =>
+    Object.fromEntries(Object.keys(DEFAULT_QUOTA).map(field => [field, parseFloat(form[field]) || 0]));
+
   const handleUpdateBalance = async (empId) => {
     setLoading(true);
     try {
-      if (supabaseConnected) {
-        const res = await fetch(`${supabaseUrl}/rest/v1/leave_balances?employee_id=eq.${empId}`, {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            'apikey': supabaseKey,
-            'Authorization': `Bearer ${supabaseKey}`
-          },
-          body: JSON.stringify({
-            sick_remaining: parseFloat(editForm.sick) || 0,
-            personal_remaining: parseFloat(editForm.personal) || 0,
-            maternity_remaining: parseFloat(editForm.maternity) || 0,
-            vacation_remaining: parseFloat(editForm.vacation) || 0,
-            ordination_remaining: parseFloat(editForm.ordination) || 0
-          })
-        });
-        if (!res.ok) throw new Error(await res.text());
-        await fetchSupabaseBalances();
-      } else {
-        const updatedBals = { ...balances };
-        updatedBals[empId] = {
-          sick: parseFloat(editForm.sick) || 0,
-          personal: parseFloat(editForm.personal) || 0,
-          maternity: parseFloat(editForm.maternity) || 0,
-          vacation: parseFloat(editForm.vacation) || 0,
-          ordination: parseFloat(editForm.ordination) || 0
-        };
-        setBalances(updatedBals);
-        localStorage.setItem('attendance_dashboard_leave_balances', JSON.stringify(updatedBals));
-      }
+      setQuotas(await updateQuotas(q => withEmployeeQuota(q, empId, quotaFromForm(editForm))));
       setEditingEmpId(null);
       alert('✅ อัปเดตสิทธิ์วันลาบุคลากรสำเร็จ!');
     } catch (err) {
@@ -434,43 +316,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     }
     setLoading(true);
     try {
-      if (supabaseConnected) {
-        // Upsert all employees' leave balances
-        const rows = employeesData.map(emp => ({
-          employee_id: emp.id,
-          sick_remaining: parseFloat(batchForm.sick) || 0,
-          personal_remaining: parseFloat(batchForm.personal) || 0,
-          maternity_remaining: parseFloat(batchForm.maternity) || 0,
-          vacation_remaining: parseFloat(batchForm.vacation) || 0,
-          ordination_remaining: parseFloat(batchForm.ordination) || 0
-        }));
-
-        const res = await fetch(`${supabaseUrl}/rest/v1/leave_balances`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'apikey': supabaseKey,
-            'Authorization': `Bearer ${supabaseKey}`,
-            'Prefer': 'resolution=merge-duplicates'
-          },
-          body: JSON.stringify(rows)
-        });
-        if (!res.ok) throw new Error(await res.text());
-        await fetchSupabaseBalances();
-      } else {
-        const updatedBals = { ...balances };
-        employeesData.forEach(emp => {
-          updatedBals[emp.id] = {
-            sick: parseFloat(batchForm.sick) || 0,
-            personal: parseFloat(batchForm.personal) || 0,
-            maternity: parseFloat(batchForm.maternity) || 0,
-            vacation: parseFloat(batchForm.vacation) || 0,
-            ordination: parseFloat(batchForm.ordination) || 0
-          };
-        });
-        setBalances(updatedBals);
-        localStorage.setItem('attendance_dashboard_leave_balances', JSON.stringify(updatedBals));
-      }
+      setQuotas(await updateQuotas(() => withQuotaForAll(quotaFromForm(batchForm))));
       setShowBatchForm(false);
       alert('✅ ปรับปรุงโควตาวันลาของทุกคนเรียบร้อยแล้ว!');
     } catch (err) {
@@ -517,48 +363,11 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
         });
         if (!res.ok) throw new Error(await res.text());
 
-        // Refund balance if it was already approved
-        if (reqToCancel.status === 'approved') {
-          const balKey = getBalanceField(reqToCancel.leave_type);
-          const currentEmpBal = balances[reqToCancel.employee_id] || { sick: 30, personal: 45, maternity: 90, vacation: 30, ordination: 120 };
-          const newBalVal = currentEmpBal[balKey] + reqToCancel.days;
-          
-          const colMap = {
-            sick: 'sick_remaining',
-            personal: 'personal_remaining',
-            maternity: 'maternity_remaining',
-            vacation: 'vacation_remaining',
-            ordination: 'ordination_remaining'
-          };
-          
-          await fetch(`${supabaseUrl}/rest/v1/leave_balances?employee_id=eq.${reqToCancel.employee_id}`, {
-            method: 'PATCH',
-            headers: {
-              'Content-Type': 'application/json',
-              'apikey': supabaseKey,
-              'Authorization': `Bearer ${supabaseKey}`
-            },
-            body: JSON.stringify({ [colMap[balKey]]: newBalVal })
-          });
-        }
         await fetchSupabaseRequests();
-        await fetchSupabaseBalances();
       } else {
         const updatedList = requests.map(r => r.id === reqId ? { ...r, status: 'cancelled' } : r);
         setRequests(updatedList);
         localStorage.setItem('attendance_dashboard_leave_requests', JSON.stringify(updatedList));
-
-        // Refund balance locally
-        if (reqToCancel.status === 'approved') {
-          const balKey = getBalanceField(reqToCancel.leave_type);
-          const updatedBals = { ...balances };
-          if (!updatedBals[reqToCancel.employee_id]) {
-            updatedBals[reqToCancel.employee_id] = { sick: 30, personal: 45, maternity: 90, vacation: 30, ordination: 120 };
-          }
-          updatedBals[reqToCancel.employee_id][balKey] += reqToCancel.days;
-          setBalances(updatedBals);
-          localStorage.setItem('attendance_dashboard_leave_balances', JSON.stringify(updatedBals));
-        }
       }
       safeAlert('✅ ยกเลิกใบลาเรียบร้อยแล้ว (คืนสิทธิ์วันลาเรียบร้อย)');
     } catch (err) {
@@ -621,43 +430,13 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     setRequestsFetched(true);
   };
 
-  // REST API calls to Supabase for balances
-  const fetchSupabaseBalances = async (overrideUrl, overrideKey) => {
-    try {
-      const currentUrl = overrideUrl || supabaseUrl || getSupabaseConfig()?.url;
-      const currentKey = overrideKey || supabaseKey || getSupabaseConfig()?.key;
-      if (!currentUrl || !currentKey) return;
-
-      const balCols = 'employee_id,sick_remaining,personal_remaining,' +
-        'maternity_remaining,vacation_remaining,ordination_remaining';
-      const headers = {
-        'apikey': currentKey,
-        'Authorization': `Bearer ${currentKey}`
-      };
-      let response = await fetch(`${currentUrl}/rest/v1/leave_balances?select=${balCols}`, { headers });
-      if (!response.ok && response.status === 400) {
-        response = await fetch(`${currentUrl}/rest/v1/leave_balances?select=*`, { headers });
-      }
-      if (response.ok) {
-        const data = await response.json();
-        const balMap = {};
-        data.forEach(b => {
-          balMap[b.employee_id] = {
-            sick: b.sick_remaining,
-            personal: b.personal_remaining,
-            maternity: b.maternity_remaining,
-            vacation: b.vacation_remaining,
-            ordination: b.ordination_remaining
-          };
-        });
-        setBalances(balMap);
-        try {
-          localStorage.setItem('attendance_dashboard_leave_balances', JSON.stringify(balMap));
-        } catch (_) {}
-      }
-    } catch (e) {
-      console.error("Failed to load Supabase balances", e);
-    }
+  // Entitlements and approved leave, for working out what everybody has left.
+  const loadBalanceData = async () => {
+    await Promise.all([
+      loadQuotas().then(setQuotas).catch(e => console.error('Failed to load leave quotas', e)),
+      fetchApprovedLeave(currentFiscalYear()).then(setApprovedLeave)
+        .catch(e => console.error('Failed to load approved leave', e)),
+    ]);
   };
 
   // Silent Database Loader for background polling
@@ -683,10 +462,6 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
           setRequests(parsed);
         }
       }
-      const localBals = localStorage.getItem('attendance_dashboard_leave_balances');
-      if (localBals) {
-        setBalances(JSON.parse(localBals));
-      }
     } catch (_) {}
 
     setLoading(true);
@@ -694,8 +469,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
       const cfg = overrideCfg || (supabaseUrl && supabaseKey ? { url: supabaseUrl, key: supabaseKey } : getSupabaseConfig());
       if (cfg && cfg.url && cfg.key) {
         // Fetch from Supabase
-        await fetchSupabaseRequests(cfg.url, cfg.key);
-        await fetchSupabaseBalances(cfg.url, cfg.key);
+        await Promise.all([fetchSupabaseRequests(cfg.url, cfg.key), loadBalanceData()]);
       } else {
         // Load from LocalStorage
         const localReqs = localStorage.getItem('attendance_dashboard_leave_requests');
@@ -703,25 +477,6 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
           setRequests(JSON.parse(localReqs));
         } else {
           setRequests([]);
-        }
-
-        const localBals = localStorage.getItem('attendance_dashboard_leave_balances');
-        if (localBals) {
-          setBalances(JSON.parse(localBals));
-        } else {
-          // Initialize empty balances for all employees
-          const initBals = {};
-          employeesData.forEach(emp => {
-            initBals[emp.id] = {
-              sick: 30,
-              personal: 45,
-              maternity: 90,
-              vacation: emp.leaves?.vacation?.remaining !== undefined ? emp.leaves.vacation.remaining : 30,
-              ordination: 120
-            };
-          });
-          setBalances(initBals);
-          localStorage.setItem('attendance_dashboard_leave_balances', JSON.stringify(initBals));
         }
       }
     } catch (e) {
@@ -824,21 +579,13 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     }
 
     // 2. Calculate vacation leave statistics
-    const balObj = balances[empIdStr] || { vacation: 10 };
-    const currentVacationBal = balObj.vacation || 0;
-    
-    // Default current year quota is 10 days
+    // Days carried over are only known once somebody has set the entitlement.
     const currentYearQuota = 10;
-    const accumulated = Math.max(0, currentVacationBal - currentYearQuota);
+    const custom = customQuotaFor(quotas, empIdStr);
+    const accumulated = custom ? Math.max(0, custom.vacation - currentYearQuota) : 0;
     const totalQuota = accumulated + currentYearQuota;
-
-    // Calculate vacation taken so far this year
-    const vacationHistory = requests.filter(r => 
-      String(r.employee_id) === empIdStr && 
-      r.status === 'approved' && 
-      r.leave_type?.startsWith('ลาพักผ่อน')
-    );
-    const totalTaken = vacationHistory.reduce((sum, r) => sum + parseFloat(r.days || 0), 0);
+    const entitlement = quotaFor(quotas, empIdStr).vacation;
+    const totalTaken = parseFloat((entitlement - (balances[empIdStr]?.vacation ?? entitlement)).toFixed(1));
     const remaining = totalQuota - totalTaken;
 
     setVacationAccumulated(accumulated);
@@ -846,7 +593,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     setVacationQuotaTotal(totalQuota);
     setVacationTaken(totalTaken);
     setVacationRemaining(remaining);
-  }, [selectedEmployeeId, leaveType, requests, balances]);
+  }, [selectedEmployeeId, leaveType, requests, balances, quotas]);
 
   // Save Settings callback
   const handleSaveSettings = (e) => {
@@ -893,12 +640,8 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     return employeesData.find(emp => String(emp.id) === String(selectedEmployeeId)) || null;
   }, [selectedEmployeeId, employeesData]);
 
-  // Current balance for selected employee
-  const currentBalance = useMemo(() => {
-    if (!selectedEmployeeId) return null;
-    const defaultBal = { sick: 30, personal: 45, maternity: 90, vacation: 30, ordination: 120 };
-    return balances[selectedEmployeeId] || defaultBal;
-  }, [selectedEmployeeId, balances]);
+  // What the selected person has left, in the fiscal year the leave falls in
+  const currentBalance = selectedEmployeeId ? balances[selectedEmployeeId] || DEFAULT_QUOTA : null;
 
   const formatLeaveType = (type) => {
     if (!type) return '-';
@@ -912,16 +655,6 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
       military: 'ลาระดมพล / ทหาร',
     };
     return map[type] || type;
-  };
-
-  const getBalanceField = (type) => {
-    if (!type) return 'sick';
-    if (type.startsWith('ลาป่วย') || type === 'sick') return 'sick';
-    if (type.startsWith('ลากิจ') || type === 'personal') return 'personal';
-    if (type.startsWith('ลาคลอด') || type === 'maternity') return 'maternity';
-    if (type.startsWith('ลาพักผ่อน') || type === 'vacation') return 'vacation';
-    if (type.startsWith('ลาอุปสมบท') || type === 'ordination') return 'ordination';
-    return 'sick';
   };
 
   // ── Opening one request from the Telegram button (?view=leave&request=<id>) ──
@@ -1088,10 +821,10 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
       try { localStorage.setItem('leave_applicant_email', applicantEmail.trim()); } catch { /* storage full */ }
     }
 
-    const balKey = getBalanceField(leaveType);
+    const balKey = leaveField(leaveType);
     const balanceRemaining = currentBalance[balKey];
     if (calculatedDaysCount > balanceRemaining) {
-      setFormError(`❌ จำนวนวันลาพักผ่อน/ลานี้ เกินจากสิทธิ์คงเหลือของคุณ (คงเหลือสิทธิ์ ${balanceRemaining} วัน)`);
+      setFormError(`❌ จำนวนวันลาพักผ่อน/ลานี้ เกินจากสิทธิ์คงเหลือของคุณในปีงบประมาณ ${balanceYear} (คงเหลือสิทธิ์ ${balanceRemaining} วัน)`);
       return;
     }
 
@@ -1311,18 +1044,9 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     const comment = (directorComments[requestId] !== undefined ? directorComments[requestId] : directorComment).trim();
     const updatedReq = { ...req, status: newStatus, director_comment: comment };
     const isApprove = newStatus === 'approved';
-    const balKey = getBalanceField(req.leave_type);
-    const empBal = balances[req.employee_id] || { ...DEFAULT_BALANCE };
-    const newBalVal = Math.max(0, (empBal[balKey] || 0) - req.days);
-
     // 1) Paint the result right away
     const nextRequests = requests.map(r => (r.id === requestId ? updatedReq : r));
-    const nextBalances = isApprove
-      ? { ...balances, [req.employee_id]: { ...empBal, [balKey]: newBalVal } }
-      : balances;
-
     setRequests(nextRequests);
-    if (isApprove) setBalances(nextBalances);
     setDirectorComment('');
     setDirectorComments(prev => {
       const next = { ...prev };
@@ -1347,24 +1071,10 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
           body: JSON.stringify({ status: newStatus, director_comment: comment })
         });
         if (!res.ok) throw new Error(await res.text());
-
-        // Deduct balance on approval (fire-and-forget: the UI already shows the new balance)
-        if (isApprove) {
-          fetch(`${supabaseUrl}/rest/v1/leave_balances?employee_id=eq.${req.employee_id}`, {
-            method: 'PATCH',
-            headers: {
-              'Content-Type': 'application/json',
-              'apikey': supabaseKey,
-              'Authorization': `Bearer ${supabaseKey}`
-            },
-            body: JSON.stringify({ [BALANCE_COLUMN_MAP[balKey]]: newBalVal })
-          }).catch(e => console.error('Failed to update leave balance', e));
-        }
       } else {
         localStorage.setItem('attendance_dashboard_leave_requests', JSON.stringify(nextRequests));
 
         if (isApprove) {
-          localStorage.setItem('attendance_dashboard_leave_balances', JSON.stringify(nextBalances));
           // Also sync with master stats if it's local (Vite App context)
           // To count it in the monthly stats as well!
           syncStatsLocally(req.employee_id, req.leave_type, req.days, req.start_date);
@@ -1402,7 +1112,6 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     } catch (err) {
       // Roll back just this request (other optimistic edits stay intact)
       setRequests(prev => prev.map(r => (r.id === requestId ? req : r)));
-      if (isApprove) setBalances(prev => ({ ...prev, [req.employee_id]: empBal }));
       showToast('error', `❌ อัปเดตสถานะล้มเหลว: ${err.message}`);
     } finally {
       setSyncingIds(ids => ids.filter(id => id !== requestId));
@@ -1423,25 +1132,25 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
       setEmployeesData(prev => prev.map(emp => {
         if (emp.id === empId) {
           const updatedEmp = { ...emp };
-          const leaveField = getBalanceField(type);
+          const field = leaveField(type);
           
           // Increment leaves counters
           if (updatedEmp.leaves && updatedEmp.leaves[targetMonthKey]) {
             const mLeave = updatedEmp.leaves[targetMonthKey];
-            if (leaveField === 'sick') {
+            if (field === 'sick') {
               mLeave.sick.count += 1;
               mLeave.sick.days += days;
-            } else if (leaveField === 'personal') {
+            } else if (field === 'personal') {
               mLeave.personal.count += 1;
               mLeave.personal.days += days;
-            } else if (leaveField === 'vacation') {
+            } else if (field === 'vacation') {
               mLeave.vacation.count += 1;
               mLeave.vacation.days += days;
               mLeave.vacation.remaining = Math.max(0, mLeave.vacation.remaining - days);
-            } else if (leaveField === 'maternity') {
+            } else if (field === 'maternity') {
               mLeave.maternity.count += 1;
               mLeave.maternity.days += days;
-            } else if (leaveField === 'ordination') {
+            } else if (field === 'ordination') {
               mLeave.ordination.count += 1;
               mLeave.ordination.days += days;
             }
@@ -1793,7 +1502,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
               }}>
                 <span style={{ fontSize: '0.88rem', fontWeight: 600 }}>📊 โควตาสิทธิ์คงเหลือของประเภท [{leaveType}] :</span>
                 <span style={{ fontSize: '1.2rem', fontWeight: 800, color: 'var(--primary)' }}>
-                  {currentBalance[getBalanceField(leaveType)]} วันทำการ
+                  {currentBalance[leaveField(leaveType)]} วันทำการ
                 </span>
               </div>
             )}
@@ -1891,7 +1600,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
                     onMouseEnter={e => e.target.style.background = 'rgba(139, 92, 246, 0.15)'}
                     onMouseLeave={e => e.target.style.background = 'rgba(139, 92, 246, 0.08)'}
                   >
-                    🎖️ ข้าราชการ (สะสมปี 68: 20 วัน + สิทธิ์ปี 69: 10 วัน)
+                    🎖️ ข้าราชการ (สะสมปี {balanceYear - 1}: 20 วัน + สิทธิ์ปี {balanceYear}: 10 วัน)
                   </button>
                   <button
                     type="button"
@@ -1915,13 +1624,13 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
                     onMouseEnter={e => e.target.style.background = 'rgba(6, 182, 212, 0.15)'}
                     onMouseLeave={e => e.target.style.background = 'rgba(6, 182, 212, 0.08)'}
                   >
-                    💼 พนักงานราชการ (สะสมปี 68: 5 วัน + สิทธิ์ปี 69: 10 วัน)
+                    💼 พนักงานราชการ (สะสมปี {balanceYear - 1}: 5 วัน + สิทธิ์ปี {balanceYear}: 10 วัน)
                   </button>
                 </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: '12px' }}>
                   <div>
-                    <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '4px' }}>วันลาพักผ่อนสะสมปี 68</label>
+                    <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '4px' }}>วันลาพักผ่อนสะสมปี {balanceYear - 1}</label>
                     <input
                       type="number"
                       value={vacationAccumulated}
@@ -1935,7 +1644,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
                     />
                   </div>
                   <div>
-                    <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '4px' }}>สิทธิ์วันลาพักผ่อนปี 69</label>
+                    <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '4px' }}>สิทธิ์วันลาพักผ่อนปี {balanceYear}</label>
                     <input
                       type="number"
                       value={vacationQuotaCurrentYear}
@@ -1969,7 +1678,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
                     />
                   </div>
                   <div>
-                    <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '4px' }}>สิทธิ์วันลาพักผ่อนคงเหลือปี 69</label>
+                    <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '4px' }}>สิทธิ์วันลาพักผ่อนคงเหลือปี {balanceYear}</label>
                     <div style={{ padding: '8px 10px', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'rgba(0,0,0,0.15)', color: 'var(--green)', fontSize: '0.82rem', fontWeight: 'bold', textAlign: 'center' }}>
                       {(parseFloat(vacationAccumulated || 0) + parseFloat(vacationQuotaCurrentYear || 0)) - parseFloat(vacationTaken || 0) - calculatedDaysCount}
                     </div>
@@ -2611,7 +2320,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
       {!loading && activeTab === 'balances' && (
         <div className="glass-panel animate-fade-in">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '10px' }}>
-            <h3 style={{ fontSize: '1.2rem', fontWeight: 700, margin: 0 }}>🔒 จัดการและสิทธิ์วันลาคงเหลือของบุคลากร</h3>
+            <h3 style={{ fontSize: '1.2rem', fontWeight: 700, margin: 0 }}>🔒 จัดการและสิทธิ์วันลาคงเหลือของบุคลากร ปีงบประมาณ {thisYear}</h3>
             <div style={{ display: 'flex', gap: '8px' }}>
               <button 
                 onClick={() => { setShowBatchForm(!showBatchForm); setShowAddForm(false); }}
@@ -2645,6 +2354,11 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
               </button>
             </div>
           </div>
+
+          <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', margin: '0 0 14px' }}>
+            คงเหลือ = โควตาทั้งปี − ใบลาที่อนุมัติแล้วในระบบนี้ (เริ่มนับใหม่ทุก 1 ต.ค.) ใบลากระดาษไม่ถูกนับ ให้ลดโควตาของคนนั้นแทน
+            {quotas === null && !loading && ' · ⚠️ ยังอ่านโควตาจากระบบคลาวด์ไม่สำเร็จ ตัวเลขนี้ใช้โควตาเริ่มต้น'}
+          </p>
 
           {/* Batch Quota Settings Form Card */}
           {showBatchForm && (
@@ -2784,14 +2498,14 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
               </thead>
               <tbody>
                 {employeesData.map(emp => {
-                  const bal = balances[emp.id] || { sick: 30, personal: 45, maternity: 90, vacation: 30, ordination: 120 };
+                  const bal = currentBalances[emp.id] || DEFAULT_QUOTA;
                   const isEditingThis = editingEmpId === emp.id;
 
                   if (isEditingThis) {
                     return (
                       <tr key={emp.id} style={{ borderBottom: '1px solid rgba(255,255,255,0.02)', background: 'rgba(255, 255, 255, 0.04)' }}>
                         <td data-label="ชื่อ - สกุล" style={{ padding: '10px', fontWeight: 600 }}>{emp.name}</td>
-                        <td data-label="ตำแหน่ง" style={{ padding: '10px', color: 'var(--text-muted)' }}>{emp.position}</td>
+                        <td data-label="ตำแหน่ง" style={{ padding: '10px', color: 'var(--yellow)' }}>กำลังแก้โควตาทั้งปี (ก่อนหักวันที่ลา)</td>
                         <td data-label="ลาป่วยคงเหลือ" style={{ padding: '10px' }}>
                           <input 
                             type="number" 
@@ -2884,13 +2598,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
                           <button 
                             onClick={() => {
                               setEditingEmpId(emp.id);
-                              setEditForm({
-                                sick: bal.sick,
-                                personal: bal.personal,
-                                maternity: bal.maternity,
-                                vacation: bal.vacation,
-                                ordination: bal.ordination
-                              });
+                              setEditForm(quotaFor(quotas, emp.id));
                             }}
                             style={{
                               padding: '4px 8px',

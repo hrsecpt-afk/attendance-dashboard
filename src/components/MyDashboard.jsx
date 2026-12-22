@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import PrintableLeavePdf from './PrintableLeavePdf';
 import { useAuth } from '../context/AuthContext';
 import { getSupabaseConfig } from '../config/supabaseConfig.js';
+import { currentFiscalYear } from '../utils/fiscalYear.js';
+import { fetchApprovedLeave, loadQuotas, remainingBalances } from '../utils/leaveBalances.js';
 
 const getSupabaseCfg = getSupabaseConfig;
 
@@ -138,6 +140,22 @@ const MyDashboard = ({ currentUser, employeesData = [], overridesVersion = 0 }) 
 
   const employee = employeesData.find(e => String(e.id) === String(currentUser.employeeId))
     || employeesData.find(e => cleanPersonName(e.name) === cleanPersonName(currentUser.displayName));
+
+  // Vacation left, worked out as the leave system does. null while unknown.
+  const [vacationLeft, setVacationLeft] = useState(null);
+  useEffect(() => {
+    if (!employee) return undefined;
+    let current = true;
+    const fiscalYear = currentFiscalYear();
+    Promise.all([fetchApprovedLeave(fiscalYear), loadQuotas()])
+      .then(([requests, quotas]) => {
+        // Matched against the whole roster, so a similar name is not taken for this one.
+        const left = remainingBalances({ employees: employeesData, requests, quotas, fiscalYear })[employee.id];
+        if (current) setVacationLeft(left.vacation);
+      })
+      .catch(e => console.error('Failed to work out the vacation left', e));
+    return () => { current = false; };
+  }, [employee, employeesData]);
 
   // Fetch today's check-in status
   useEffect(() => {
@@ -515,7 +533,7 @@ const MyDashboard = ({ currentUser, employeesData = [], overridesVersion = 0 }) 
             ⚙️ ตั้งค่าบัญชีผู้ใช้
           </button>
           <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '12px', padding: '10px 18px', textAlign: 'center' }}>
-            <div style={{ fontSize: '1.3rem', fontWeight: 800, color: 'var(--green)' }}>{leaveStats.vacation?.remaining ?? 10}</div>
+            <div style={{ fontSize: '1.3rem', fontWeight: 800, color: 'var(--green)' }}>{vacationLeft ?? '-'}</div>
             <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 600 }}>วันลาพักผ่อนคงเหลือ</div>
           </div>
         </div>

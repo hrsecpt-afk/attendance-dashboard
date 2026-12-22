@@ -3,6 +3,7 @@ import { completeDay, createEmployeeMatcher } from '../utils/dayStatuses.js';
 import { fetchLiveAttendance, MAX_LIVE_DAYS } from '../utils/liveAttendance.js';
 import { fetchCloudDay, pushDailyOverrides, OVERRIDES_KEY } from '../utils/dailyOverridesSync.js';
 import { isRosterConfirmed } from '../utils/rosterGuard.js';
+import { fiscalMonthIndex } from '../utils/fiscalYear.js';
 
 const STATUS_LABEL = {
   present: 'มาปกติ', absent: 'ขาด', late: 'มาสาย', gov: 'ไปราชการ',
@@ -108,8 +109,8 @@ export default function IndividualLeaveSummaryReport({
   });
 
   // Monthly Range states
-  const [startMonthIdx, setStartMonthIdx] = useState(6); // Default: April (index 6)
-  const [endMonthIdx, setEndMonthIdx] = useState(8);     // Default: June (index 8)
+  const [startMonthIdx, setStartMonthIdx] = useState(0); // October …
+  const [endMonthIdx, setEndMonthIdx] = useState(() => fiscalMonthIndex()); // … to this month
   const [customEndDay, setCustomEndDay] = useState('');
 
   // Month-range selectors. Keep the end month at or after the start month.
