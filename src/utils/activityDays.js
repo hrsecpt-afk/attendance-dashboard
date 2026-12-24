@@ -53,7 +53,9 @@ export const withActivities = (entry, activities, date) => {
   const absentAnyway = new Set((entry.confirmedAbsent || []).map(String));
   const byActivity = [];
   participants.forEach((_name, id) => {
-    if (absentAnyway.has(id) || (statuses[id] && statuses[id] !== 'absent')) return;
+    // No status at all usually means they joined later: not absent, so nothing
+    // to replace.
+    if (absentAnyway.has(id) || statuses[id] !== 'absent') return;
     statuses[id] = AWAY;
     byActivity.push(id);
   });

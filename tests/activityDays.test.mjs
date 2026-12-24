@@ -73,3 +73,12 @@ test('an activity needs a name, sensible dates and participants', () => {
   assert.equal(withActivity([camp], { ...camp, name: 'ใหม่' }).length, 1);
   assert.equal(participantsOn([camp], date).get('2'), 'เข้าค่าย');
 });
+
+// Usually somebody who joined later, picked along with the whole centre.
+test('a participant the saved report has no status for is left out', () => {
+  const saved = { statuses: { 1: 'absent', 4: 'present' } };
+  assert.deepEqual(withActivities(saved, [camp], date).statuses, { 1: 'gov', 4: 'present' });
+  assert.deepEqual(absencesCovered(camp, { [date]: saved }), [{ date, id: '1' }]);
+  const day = completeDay({ employees: people, saved, scans: [scan(3)], leaves: [], activities: [camp], date });
+  assert.deepEqual(day.entry.statuses, { 1: 'gov', 3: 'present', 4: 'present' });
+});

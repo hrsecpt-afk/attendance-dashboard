@@ -153,7 +153,7 @@ export const completeDay = ({ employees, saved, scans, leaves, activities = null
     const leave = onLeave.get(id);
     if (!known || known === 'absent') {
       const scan = scanned.statuses[id];
-      const activity = absentAnyway.has(id) ? undefined : participants.get(id);
+      const activity = absentAnyway.has(id) || (saved && !known) ? undefined : participants.get(id);
       const found = (scan !== 'absent' && scan) || leave?.status;
       // Missing from a saved day usually means they joined later: not absent.
       const to = found || (activity && 'gov') || known || (saved ? undefined : 'absent');
