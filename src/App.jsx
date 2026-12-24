@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { restoreSettingsFromCloud } from './utils/cloudSettings.js';
 import { getAppState, readAppStateForUpdate } from './utils/appState.js';
 import { currentFiscalYear, fiscalYearOptions } from './utils/fiscalYear.js';
+import { loadActivities, withActivities } from './utils/activityDays.js';
 import { fetchApprovedDuties, dutyTrips, tripTotals, hoursToDays } from './utils/dutyTrips.js';
 import { addEmployeeToRoster, removeEmployeeFromRoster } from './utils/rosterEdits.js';
 import { loadRemoved, removedNameKeys } from './utils/removedEmployees.js';
@@ -1144,6 +1145,19 @@ function App() {
     });
   }, [currentUser, activeView]);
 
+  // Activity days, for every view that reads statuses. null until read: a saved
+  // report is then shown as stored.
+  const [activities, setActivities] = useState(null);
+  const activitiesReadAtRef = useRef(0);
+  useEffect(() => {
+    if (!currentUser || Date.now() - activitiesReadAtRef.current < 60000) return;
+    activitiesReadAtRef.current = Date.now();
+    loadActivities().then(setActivities).catch(e => {
+      activitiesReadAtRef.current = 0;
+      console.error('Failed to load activity days', e);
+    });
+  }, [currentUser, activeView]);
+
   // Computes employee data overridden with daily logs from localStorage
   const overriddenEmployeesData = useMemo(() => {
     const cloned = JSON.parse(JSON.stringify(employeesData));
@@ -1152,7 +1166,8 @@ function App() {
     let dailyReports = {};
     
     if (savedOverrides) try {
-      const overrides = JSON.parse(savedOverrides);
+      const overrides = Object.fromEntries(Object.entries(JSON.parse(savedOverrides))
+        .map(([date, entry]) => [date, withActivities(entry, activities, date)]));
       dailyReports = overrides;
       
       Object.entries(overrides).forEach(([dateStr, dayData]) => {
@@ -1309,7 +1324,7 @@ function App() {
     });
 
     return cloned;
-  }, [employeesData, selectedYear, activeView, overridesVersion, manualMonthlyOverrides, approvedDuties]);
+  }, [employeesData, selectedYear, activeView, overridesVersion, manualMonthlyOverrides, approvedDuties, activities]);
 
   // Build flat "display" dataset for current active month
   const displayData = overriddenEmployeesData.map(emp => ({
@@ -1722,7 +1737,7 @@ function App() {
 
       {/* ============================================================ Main Content */}
       {activeView === VIEWS.MY_DASHBOARD ? (
-        <MyDashboard currentUser={currentUser} employeesData={overriddenEmployeesData} overridesVersion={overridesVersion} />
+        <MyDashboard currentUser={currentUser} employeesData={overriddenEmployeesData} overridesVersion={overridesVersion} activities={activities} />
       ) : activeView === VIEWS.DASHBOARD ? (
         <>
           <OverviewCards data={filteredAndSortedData} />
@@ -1883,6 +1898,7 @@ function App() {
           selectedYear={selectedYear}
           onDailyOverridesSaved={handleDailyOverridesSaved}
           approvedDuties={approvedDuties}
+          activities={activities}
         />
       ) : activeView === VIEWS.LEAVE_SYSTEM ? (
         <LeaveOnlineSystem employeesData={employeesData} setEmployeesData={setEmployeesData} />
@@ -1893,6 +1909,8 @@ function App() {
       ) : (
         <DailyReportGenerator
           employeesData={employeesData}
+          activities={activities}
+          onActivitiesChange={setActivities}
           onDailyOverridesSaved={handleDailyOverridesSaved}
         />
       )}

@@ -2,6 +2,7 @@
 // face scans and the approved leave requests. Pure; shared by the daily report
 // and the absence report so both follow the same rules.
 import { cleanNameForMatch } from './nameMatch.js';
+import { participantsOn, statusesWithoutActivities } from './activityDays.js';
 
 const editDistance = (a, b) => {
   let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
@@ -124,36 +125,52 @@ export const leavesOnDay = (employees, leaves, date, match = createEmployeeMatch
 // set by hand. A leave that disagrees with such a status is returned in
 // `conflicts` for somebody to look at.
 //
+// Then come the participants of an activity away from the centre (see
+// activityDays.js); `activities` null means those are not known.
+//
 // A day nobody saved is built from its scans, but only if at least half the
-// roster scanned. Otherwise it was a weekend, a holiday, or a day the scanner
-// was down, and everyone would come out absent; null then.
-export const completeDay = ({ employees, saved, scans, leaves, date, match = createEmployeeMatcher(employees) }) => {
+// roster scanned or, on a `workday`, took part in an activity. Otherwise it was
+// a weekend, a holiday, or a day the scanner was down, and everyone would come
+// out absent; null then.
+export const completeDay = ({ employees, saved, scans, leaves, activities = null, workday = true, date, match = createEmployeeMatcher(employees) }) => {
   const scanned = statusesFromScans(employees, scans, match);
-  if (!saved && Object.keys(scanned.statuses).length < employees.length / 2) return null;
+  const participants = participantsOn(activities, date);
+  const accountedFor = employees.filter((emp) => scanned.statuses[emp.id] || (workday && participants.has(String(emp.id))));
+  if (!saved && accountedFor.length < employees.length / 2) return null;
 
   const onLeave = leavesOnDay(employees, (leaves || []).filter((row) => row.status === 'approved'), date, match);
-  const statuses = { ...(saved?.statuses || {}) };
+  const before = saved?.statuses || {};
+  const statuses = activities ? statusesWithoutActivities(saved) : { ...before };
   const times = { ...(saved?.times || {}) };
+  const absentAnyway = new Set((saved?.confirmedAbsent || []).map(String));
+  const byActivity = activities ? [] : saved?.byActivity || [];
   const filled = [];
   const conflicts = [];
 
   employees.forEach((emp) => {
-    const from = statuses[emp.id];
-    const leave = onLeave.get(String(emp.id));
-    if (!from || from === 'absent') {
-      const scan = scanned.statuses[emp.id];
+    const id = String(emp.id);
+    const known = statuses[id];
+    const leave = onLeave.get(id);
+    if (!known || known === 'absent') {
+      const scan = scanned.statuses[id];
+      const activity = absentAnyway.has(id) ? undefined : participants.get(id);
+      const found = (scan !== 'absent' && scan) || leave?.status;
       // Missing from a saved day usually means they joined later: not absent.
-      const to = (scan !== 'absent' && scan) || leave?.status || from || (saved ? undefined : 'absent');
-      if (to && to !== from) {
-        statuses[emp.id] = to;
-        times[emp.id] = scan ? scanned.times[emp.id] : '-';
-        filled.push({ id: emp.id, name: emp.name, from: from || null, to });
+      const to = found || (activity && 'gov') || known || (saved ? undefined : 'absent');
+      if (to) statuses[id] = to;
+      if (to && !found && activity) byActivity.push(id);
+      if (to && to !== before[id]) {
+        times[id] = scan ? scanned.times[id] : '-';
+        filled.push({ id: emp.id, name: emp.name, from: before[id] || null, to, ...(!found && activity ? { activity } : {}) });
       }
     }
-    if (leave && statuses[emp.id] !== leave.status) {
-      conflicts.push({ id: emp.id, name: emp.name, date, leaveType: leave.leaveType, status: statuses[emp.id] || null });
+    if (leave && statuses[id] !== leave.status) {
+      conflicts.push({ id: emp.id, name: emp.name, date, leaveType: leave.leaveType, status: statuses[id] || null });
     }
   });
 
-  return { entry: { ...(saved || {}), statuses, times }, filled, conflicts, unsaved: !saved };
+  const entry = { ...(saved || {}), statuses, times };
+  if (byActivity.length > 0) entry.byActivity = byActivity;
+  else delete entry.byActivity;
+  return { entry, filled, conflicts, unsaved: !saved };
 };
