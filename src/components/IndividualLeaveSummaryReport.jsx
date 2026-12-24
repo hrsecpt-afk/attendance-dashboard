@@ -12,7 +12,9 @@ const STATUS_LABEL = {
   present: 'มาปกติ', absent: 'ขาด', late: 'มาสาย', gov: 'ไปราชการ',
   sick: 'ลาป่วย', personal: 'ลากิจ', vacation: 'ลาพักผ่อน', maternity: 'ลาคลอด'
 };
-const isWorkday = (date) => countWorkingDays(date, date, loadHolidays()) === 1;
+// A working day that has come: an activity planned for next week must not turn
+// into a report with everybody else absent.
+const isWorkday = (date) => date <= new Date().toLocaleDateString('en-CA') && countWorkingDays(date, date, loadHolidays()) === 1;
 const readSavedDays = () => {
   try {
     return JSON.parse(localStorage.getItem(OVERRIDES_KEY) || '{}');
@@ -580,7 +582,7 @@ export default function IndividualLeaveSummaryReport({
               )}
             </div>
             {liveSummary.builtDays.length > 0 && (
-              <div>วันที่ยังไม่มีใครบันทึก สร้างจากข้อมูลสแกน: {liveSummary.builtDays.map(formatDateThaiBE).join(', ')}</div>
+              <div>วันที่ยังไม่มีใครบันทึก สร้างจากข้อมูลสแกนและวันกิจกรรม: {liveSummary.builtDays.map(formatDateThaiBE).join(', ')}</div>
             )}
             {liveSummary.corrected.length > 0 && (
               <details>

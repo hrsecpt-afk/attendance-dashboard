@@ -137,6 +137,11 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved, activities
   // a slow answer for a date the user has already left must not land on the
   // date now on screen (and then be saved under it).
   const latestLoadDateRef = useRef(null);
+  // The day on screen. Until it is the chosen one, the statuses shown are still
+  // those of the previous day: saving or printing then would put them under the
+  // wrong date.
+  const [loadedDate, setLoadedDate] = useState(null);
+  const dayLoading = loadedDate !== rawDate;
   const isLatestLoad = (targetDate) => latestLoadDateRef.current === targetDate;
   // A date whose saved report could not be read from the cloud. Saving or
   // resetting it could overwrite a report someone else already saved.
@@ -441,7 +446,9 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved, activities
 
   useEffect(() => {
     if (rawDate && employeeIdsKey) {
-      loadDailyData(rawDate);
+      loadDailyData(rawDate).finally(() => {
+        if (isLatestLoad(rawDate)) setLoadedDate(rawDate);
+      });
     }
   }, [rawDate, isSupabaseConnected, employeeIdsKey]);
 
@@ -464,6 +471,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved, activities
 
   // Save manual overrides of daily statuses & times to LocalStorage and sync to Supabase
   const handleSaveDailyReport = async () => {
+    if (dayLoading) return;
     if (cloudReadFailedDate === rawDate) {
       setApiStatus(CLOUD_READ_FAILED_MSG);
       return;
@@ -622,8 +630,9 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved, activities
 
   // Handle single employee status change and auto time generation
   const handleStatusChange = (empId, status) => {
-    // Set by hand from here on: no activity adds to it or takes it back.
+    // Set by hand from here on: no activity or later leave replaces it.
     const id = String(empId);
+    byActivityRef.current = byActivityRef.current.filter(x => x !== id);
     setActivityMarks(prev => ({
       byActivity: prev.byActivity.filter(x => x !== id),
       confirmedAbsent: [
@@ -671,6 +680,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved, activities
 
   // Reset all employees to default (Present)
   const handleResetAll = () => {
+    if (dayLoading) return;
     if (cloudReadFailedDate === rawDate) {
       setApiStatus(CLOUD_READ_FAILED_MSG);
       return;
@@ -695,6 +705,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved, activities
 
   // Auto-fill daily status from employee's monthly statistics
   const handleAutoFillFromStats = () => {
+    if (dayLoading) return;
     if (window.confirm('ระบบจะจำลองหาผู้ที่ไม่มาปฏิบัติราชการในวันนี้ โดยอิงจากบุคลากรที่มีสถิติ ขาด/ลา/สาย สูงสุดในฐานข้อมูลปัจจุบัน ต้องการดำเนินการต่อหรือไม่?')) {
       const newStatuses = {};
       const newTimes = {};
@@ -823,6 +834,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved, activities
 
   // Export Summary Report (.doc)
   const handleExportDoc = () => {
+    if (dayLoading) return;
     const formattedDate = formattedThaiDate || '24 มิถุนายน พ.ศ. 2569';
     const displayVal = (val) => val === 0 ? '-' : val;
 
@@ -1086,6 +1098,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved, activities
 
   // Export Time Logging Sheet (.doc) - Two Column side-by-side Table Layout
   const handleExportTimeDoc = () => {
+    if (dayLoading) return;
     const formattedDate = formattedThaiDate || '24 มิถุนายน พ.ศ. 2569';
     
     const mgmtList = employeesData.slice(0, 6);
@@ -1309,6 +1322,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved, activities
           <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
             <button
               onClick={handleResetAll}
+              disabled={dayLoading}
               style={{
                 padding: '10px 14px',
                 background: 'rgba(255, 255, 255, 0.05)',
@@ -1324,6 +1338,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved, activities
             </button>
             <button
               onClick={handleAutoFillFromStats}
+              disabled={dayLoading}
               style={{
                 padding: '10px 14px',
                 background: 'rgba(6, 182, 212, 0.08)',
@@ -1339,6 +1354,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved, activities
             </button>
             <button
               onClick={handleManualSync}
+              disabled={dayLoading}
               style={{
                 padding: '10px 14px',
                 background: isSupabaseConnected ? 'rgba(16, 185, 129, 0.08)' : 'rgba(255, 255, 255, 0.05)',
@@ -1408,6 +1424,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved, activities
             </button>
             <button
               onClick={handleSaveDailyReport}
+              disabled={dayLoading}
               className="glow-button"
               style={{
                 padding: '10px 18px',
@@ -1420,6 +1437,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved, activities
             </button>
             <button
               onClick={handleExportDoc}
+              disabled={dayLoading}
               className="glow-button"
               style={{
                 padding: '10px 18px',
@@ -1430,6 +1448,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved, activities
             </button>
             <button
               onClick={handleExportTimeDoc}
+              disabled={dayLoading}
               className="glow-button"
               style={{
                 padding: '10px 18px',
@@ -1657,7 +1676,8 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved, activities
           </div>
         </div>
 
-        <div className="table-wrapper">
+        {dayLoading && <div role="status" style={{ padding: '10px 4px', fontSize: '0.85rem', color: 'var(--yellow)' }}>⏳ กำลังโหลดข้อมูลของวันที่เลือก...</div>}
+        <div className="table-wrapper" inert={dayLoading} style={{ opacity: dayLoading ? 0.4 : 1 }}>
           <table className="employee-table" style={{ fontSize: '0.85rem' }}>
             <thead>
               <tr>
