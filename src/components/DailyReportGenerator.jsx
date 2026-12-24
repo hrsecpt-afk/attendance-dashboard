@@ -5,6 +5,8 @@ import { isRosterConfirmed } from '../utils/rosterGuard.js';
 import { buildAttendanceLogRows } from '../utils/attendanceLogs.js';
 import { statusesFromScans, leavesOnDay } from '../utils/dayStatuses.js';
 import { timeForStatus } from '../utils/checkInTimes.js';
+import { participantsOn, statusesWithoutActivities, withActivities } from '../utils/activityDays.js';
+import ActivityDays from './ActivityDays.jsx';
 import { getSupabaseConfig, getMainSupabaseConfig } from '../config/supabaseConfig.js';
 
 // Helper to classify positions into the template categories
@@ -65,7 +67,9 @@ const formatThaiDate = (rawDate) => {
 
 const CLOUD_READ_FAILED_MSG = "⚠️ ยังโหลดรายงานที่บันทึกไว้ของวันนี้จากระบบคลาวด์ไม่สำเร็จ จึงยังไม่แสดงข้อมูลสแกนและยังบันทึกไม่ได้ เพื่อไม่ให้ทับรายงานที่อาจบันทึกไว้แล้ว — กด \"ดึงข้อมูล Supabase\" เพื่อลองใหม่";
 
-const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
+const NO_MARKS = { byActivity: [], confirmedAbsent: [] };
+
+const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved, activities, onActivitiesChange }) => {
   const [rawDate, setRawDate] = useState(() => {
     const today = new Date();
     let yyyy = today.getFullYear();
@@ -78,7 +82,22 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
   const formattedThaiDate = useMemo(() => formatThaiDate(rawDate), [rawDate]);
 
   const [search, setSearch] = useState('');
-  const [attendanceStatuses, setAttendanceStatuses] = useState({});
+  // As loaded or set by hand. What is shown and saved is `attendanceStatuses`:
+  // these with the activity days applied (see activityDays.js).
+  const [enteredStatuses, setAttendanceStatuses] = useState({});
+  const [activityMarks, setActivityMarks] = useState(NO_MARKS);
+  const [isActivityOpen, setIsActivityOpen] = useState(false);
+  const { statuses: attendanceStatuses, byActivity = [] } = useMemo(
+    () => withActivities({ statuses: enteredStatuses, ...activityMarks }, activities, rawDate),
+    [enteredStatuses, activityMarks, activities, rawDate]
+  );
+  const byActivityRef = useRef([]); // as stored in the report being shown
+  const activityToday = useMemo(() => participantsOn(activities, rawDate), [activities, rawDate]);
+  // The activity part of the day's saved report
+  const activityFields = () => ({
+    ...(byActivity.length > 0 ? { byActivity } : {}),
+    ...(activityMarks.confirmedAbsent.length > 0 ? { confirmedAbsent: activityMarks.confirmedAbsent } : {}),
+  });
   const [checkInTimes, setCheckInTimes] = useState({});
   // The day's times as loaded (scans or the saved report) or typed in, so that
   // correcting a status brings the real time back.
@@ -118,6 +137,11 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
   // a slow answer for a date the user has already left must not land on the
   // date now on screen (and then be saved under it).
   const latestLoadDateRef = useRef(null);
+  // The day on screen. Until it is the chosen one, the statuses shown are still
+  // those of the previous day: saving or printing then would put them under the
+  // wrong date.
+  const [loadedDate, setLoadedDate] = useState(null);
+  const dayLoading = loadedDate !== rawDate;
   const isLatestLoad = (targetDate) => latestLoadDateRef.current === targetDate;
   // A date whose saved report could not be read from the cloud. Saving or
   // resetting it could overwrite a report someone else already saved.
@@ -132,6 +156,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
       initialTimes[emp.id] = '-';
     });
     setAttendanceStatuses(initialStatuses);
+    setActivityMarks(NO_MARKS);
     setCheckInTimes(initialTimes);
     knownTimesRef.current = {};
   };
@@ -145,6 +170,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
       initialTimes[emp.id] = '-';
     });
     setAttendanceStatuses(initialStatuses);
+    setActivityMarks(NO_MARKS);
     setCheckInTimes(initialTimes);
     knownTimesRef.current = {};
   };
@@ -180,6 +206,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
 
   // Fetch function to call Supabase REST API
   const fetchSupabaseData = async (targetDate, configOverride = null) => {
+    byActivityRef.current = [];
     const url = configOverride ? configOverride.url : supabaseUrl.trim();
     const key = configOverride ? configOverride.key : supabaseKey.trim();
     const table = configOverride ? configOverride.table : supabaseTable.trim();
@@ -240,6 +267,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
       const scannedCount = Object.keys(scanned.statuses).length;
 
       setAttendanceStatuses(newStatuses);
+      setActivityMarks(NO_MARKS);
       setCheckInTimes(newTimes);
       knownTimesRef.current = newTimes;
 
@@ -264,7 +292,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
           syncOverridesToSupabase([targetDate], { keepExisting: true }).then(() => {
             if (!isLatestLoad(targetDate)) return;
             const stored = JSON.parse(localStorage.getItem(OVERRIDES_KEY) || '{}')[targetDate];
-            if (JSON.stringify(stored?.statuses) !== JSON.stringify(newStatuses)) {
+            if (JSON.stringify(statusesWithoutActivities(stored)) !== JSON.stringify(newStatuses)) {
               setApiStatus(prev => `${prev} · ⚠️ ยังไม่ได้บันทึก: วันนี้มีรายงานเดิมอยู่แล้ว ตรวจสอบแล้วกด "บันทึกรายงานวันนี้" เพื่อใช้ข้อมูลที่ดึงมา`);
             }
           });
@@ -324,7 +352,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
       const next = { ...prev };
       leaveMap.forEach(({ status }, empId) => {
         const current = next[empId];
-        if (!current || current === 'absent') {
+        if (!current || current === 'absent' || byActivityRef.current.includes(empId)) {
           next[empId] = status;
           changed = true;
         }
@@ -339,6 +367,8 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
 
   const showSavedDay = (entry) => {
     setAttendanceStatuses(entry.statuses || {});
+    byActivityRef.current = entry.byActivity || [];
+    setActivityMarks({ byActivity: entry.byActivity || [], confirmedAbsent: entry.confirmedAbsent || [] });
     setCheckInTimes(entry.times || {});
     knownTimesRef.current = entry.times || {};
     if (entry.signeePersonnelHead) setSigneePersonnelHead(entry.signeePersonnelHead);
@@ -374,6 +404,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
       // saved: falling back to scan data here is how a saved report used to be
       // replaced by raw scans.
       setAttendanceStatuses({});
+      setActivityMarks(NO_MARKS);
       setCheckInTimes({});
       knownTimesRef.current = {};
       setCloudReadFailedDate(targetDate);
@@ -415,7 +446,9 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
 
   useEffect(() => {
     if (rawDate && employeeIdsKey) {
-      loadDailyData(rawDate);
+      loadDailyData(rawDate).finally(() => {
+        if (isLatestLoad(rawDate)) setLoadedDate(rawDate);
+      });
     }
   }, [rawDate, isSupabaseConnected, employeeIdsKey]);
 
@@ -438,6 +471,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
 
   // Save manual overrides of daily statuses & times to LocalStorage and sync to Supabase
   const handleSaveDailyReport = async () => {
+    if (dayLoading) return;
     if (cloudReadFailedDate === rawDate) {
       setApiStatus(CLOUD_READ_FAILED_MSG);
       return;
@@ -462,6 +496,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
       overrides[rawDate] = {
         statuses: attendanceStatuses,
         times: checkInTimes,
+        ...activityFields(),
         signeePersonnelHead,
         signeePersonnelStaff,
         signeeDirector
@@ -595,6 +630,16 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
 
   // Handle single employee status change and auto time generation
   const handleStatusChange = (empId, status) => {
+    // Set by hand from here on: no activity or later leave replaces it.
+    const id = String(empId);
+    byActivityRef.current = byActivityRef.current.filter(x => x !== id);
+    setActivityMarks(prev => ({
+      byActivity: prev.byActivity.filter(x => x !== id),
+      confirmedAbsent: [
+        ...prev.confirmedAbsent.filter(x => x !== id),
+        ...(status === 'absent' && activityToday.has(id) ? [id] : []),
+      ],
+    }));
     setAttendanceStatuses(prev => ({
       ...prev,
       [empId]: status
@@ -635,6 +680,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
 
   // Reset all employees to default (Present)
   const handleResetAll = () => {
+    if (dayLoading) return;
     if (cloudReadFailedDate === rawDate) {
       setApiStatus(CLOUD_READ_FAILED_MSG);
       return;
@@ -659,6 +705,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
 
   // Auto-fill daily status from employee's monthly statistics
   const handleAutoFillFromStats = () => {
+    if (dayLoading) return;
     if (window.confirm('ระบบจะจำลองหาผู้ที่ไม่มาปฏิบัติราชการในวันนี้ โดยอิงจากบุคลากรที่มีสถิติ ขาด/ลา/สาย สูงสุดในฐานข้อมูลปัจจุบัน ต้องการดำเนินการต่อหรือไม่?')) {
       const newStatuses = {};
       const newTimes = {};
@@ -682,6 +729,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
         }
       });
       setAttendanceStatuses(newStatuses);
+      setActivityMarks(NO_MARKS);
       setCheckInTimes(newTimes);
       setApiStatus('🤖 จำลองข้อมูลจากสถิติวันลาสะสม');
     }
@@ -786,6 +834,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
 
   // Export Summary Report (.doc)
   const handleExportDoc = () => {
+    if (dayLoading) return;
     const formattedDate = formattedThaiDate || '24 มิถุนายน พ.ศ. 2569';
     const displayVal = (val) => val === 0 ? '-' : val;
 
@@ -1049,6 +1098,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
 
   // Export Time Logging Sheet (.doc) - Two Column side-by-side Table Layout
   const handleExportTimeDoc = () => {
+    if (dayLoading) return;
     const formattedDate = formattedThaiDate || '24 มิถุนายน พ.ศ. 2569';
     
     const mgmtList = employeesData.slice(0, 6);
@@ -1244,6 +1294,21 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+      {isActivityOpen && (
+        <ActivityDays
+          employees={employeesData}
+          activities={activities}
+          date={rawDate}
+          onChange={onActivitiesChange}
+          onClose={() => setIsActivityOpen(false)}
+        />
+      )}
+      {activityToday.size > 0 && (
+        <div role="status" className="glass-panel" style={{ padding: '14px 18px', border: '1px solid rgba(245, 158, 11, 0.3)', fontSize: '0.85rem' }}>
+          🎪 <strong>{[...new Set(activityToday.values())].join(', ')}</strong> · ผู้เข้าร่วม {activityToday.size} คน
+          {' '}· ไม่ได้สแกนและนับเป็นไปราชการ {byActivity.length} คน
+        </div>
+      )}
       
       {/* Configuration Header Card */}
       <div className="glass-panel animate-fade-in" style={{ padding: '24px' }}>
@@ -1257,6 +1322,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
           <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
             <button
               onClick={handleResetAll}
+              disabled={dayLoading}
               style={{
                 padding: '10px 14px',
                 background: 'rgba(255, 255, 255, 0.05)',
@@ -1272,6 +1338,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
             </button>
             <button
               onClick={handleAutoFillFromStats}
+              disabled={dayLoading}
               style={{
                 padding: '10px 14px',
                 background: 'rgba(6, 182, 212, 0.08)',
@@ -1287,6 +1354,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
             </button>
             <button
               onClick={handleManualSync}
+              disabled={dayLoading}
               style={{
                 padding: '10px 14px',
                 background: isSupabaseConnected ? 'rgba(16, 185, 129, 0.08)' : 'rgba(255, 255, 255, 0.05)',
@@ -1325,6 +1393,21 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
               </button>
             )}
             <button
+              onClick={() => setIsActivityOpen(true)}
+              style={{
+                padding: '10px 14px',
+                background: 'rgba(245, 158, 11, 0.08)',
+                border: '1px solid rgba(245, 158, 11, 0.25)',
+                color: 'var(--yellow)',
+                borderRadius: '12px',
+                cursor: 'pointer',
+                fontWeight: 600,
+                fontSize: '0.82rem'
+              }}
+            >
+              🎪 วันกิจกรรม
+            </button>
+            <button
               onClick={() => setIsSigneeModalOpen(true)}
               style={{
                 padding: '10px 14px',
@@ -1341,6 +1424,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
             </button>
             <button
               onClick={handleSaveDailyReport}
+              disabled={dayLoading}
               className="glow-button"
               style={{
                 padding: '10px 18px',
@@ -1353,6 +1437,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
             </button>
             <button
               onClick={handleExportDoc}
+              disabled={dayLoading}
               className="glow-button"
               style={{
                 padding: '10px 18px',
@@ -1363,6 +1448,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
             </button>
             <button
               onClick={handleExportTimeDoc}
+              disabled={dayLoading}
               className="glow-button"
               style={{
                 padding: '10px 18px',
@@ -1590,7 +1676,8 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
           </div>
         </div>
 
-        <div className="table-wrapper">
+        {dayLoading && <div role="status" style={{ padding: '10px 4px', fontSize: '0.85rem', color: 'var(--yellow)' }}>⏳ กำลังโหลดข้อมูลของวันที่เลือก...</div>}
+        <div className="table-wrapper" inert={dayLoading} style={{ opacity: dayLoading ? 0.4 : 1 }}>
           <table className="employee-table" style={{ fontSize: '0.85rem' }}>
             <thead>
               <tr>
@@ -1610,7 +1697,12 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved }) => {
                 return (
                   <tr key={emp.id} style={{ cursor: 'default' }}>
                     <td style={{ textAlign: 'center', fontWeight: 'bold', color: 'var(--text-muted)' }}>{index + 1}</td>
-                    <td style={{ fontWeight: '600', color: 'var(--primary)' }}>{emp.name}</td>
+                    <td style={{ fontWeight: '600', color: 'var(--primary)' }}>
+                      {emp.name}
+                      {byActivity.includes(String(emp.id)) && (
+                        <div style={{ fontSize: '0.7rem', color: 'var(--yellow)', fontWeight: 500 }}>🎪 {activityToday.get(String(emp.id))}</div>
+                      )}
+                    </td>
                     <td>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
                         <span className="badge badge-primary" style={{ fontSize: '0.72rem', width: 'fit-content' }}>{emp.position}</span>

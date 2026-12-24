@@ -4,12 +4,17 @@ import { fetchLiveAttendance, MAX_LIVE_DAYS } from '../utils/liveAttendance.js';
 import { fetchCloudDay, pushDailyOverrides, OVERRIDES_KEY } from '../utils/dailyOverridesSync.js';
 import { isRosterConfirmed } from '../utils/rosterGuard.js';
 import { fiscalMonthIndex } from '../utils/fiscalYear.js';
+import { withActivities } from '../utils/activityDays.js';
+import { loadHolidays, countWorkingDays } from '../utils/holidays.js';
 import { dutyTrips, tripTotals, hoursToDays } from '../utils/dutyTrips.js';
 
 const STATUS_LABEL = {
   present: 'มาปกติ', absent: 'ขาด', late: 'มาสาย', gov: 'ไปราชการ',
   sick: 'ลาป่วย', personal: 'ลากิจ', vacation: 'ลาพักผ่อน', maternity: 'ลาคลอด'
 };
+// A working day that has come: an activity planned for next week must not turn
+// into a report with everybody else absent.
+const isWorkday = (date) => date <= new Date().toLocaleDateString('en-CA') && countWorkingDays(date, date, loadHolidays()) === 1;
 const readSavedDays = () => {
   try {
     return JSON.parse(localStorage.getItem(OVERRIDES_KEY) || '{}');
@@ -88,7 +93,8 @@ export default function IndividualLeaveSummaryReport({
   employeesData,
   selectedYear,
   onDailyOverridesSaved,
-  approvedDuties
+  approvedDuties,
+  activities
 }) {
   const [reportType, setReportType] = useState('daily'); // 'daily' or 'monthly'
   
@@ -229,10 +235,12 @@ export default function IndividualLeaveSummaryReport({
       saved: dailyOverrides[date],
       scans: live.scansByDate[date],
       leaves: live.leaves,
+      activities,
+      workday: isWorkday(date),
       date,
       match: matchEmployee
     })]));
-  }, [live, datesList, employeesData, dailyOverrides, matchEmployee]);
+  }, [live, datesList, employeesData, dailyOverrides, matchEmployee, activities]);
 
   const liveSummary = useMemo(() => {
     const days = Object.entries(completedDays).filter(([, day]) => day);
@@ -262,7 +270,7 @@ export default function IndividualLeaveSummaryReport({
         setSaveState({ state: 'failed', text: 'อ่านรายงานเดิมจากคลาวด์ไม่สำเร็จ ยังไม่ได้บันทึกอะไร กรุณาลองใหม่' });
         return;
       }
-      const day = completeDay({ employees: employeesData, saved: entry, scans: live.scansByDate[date], leaves: live.leaves, date, match: matchEmployee });
+      const day = completeDay({ employees: employeesData, saved: entry, scans: live.scansByDate[date], leaves: live.leaves, activities, workday: isWorkday(date), date, match: matchEmployee });
       if (day) toStore[date] = day.entry;
     }
     try {
@@ -291,7 +299,7 @@ export default function IndividualLeaveSummaryReport({
   // Process and aggregate stats per employee
   const processedEmployees = useMemo(() => {
     // Approved trips in the range, on days not already reported as ไปราชการ
-    const dailyReports = Object.fromEntries(datesList.map(date => [date, completedDays[date]?.entry || dailyOverrides[date]]));
+    const dailyReports = Object.fromEntries(datesList.map(date => [date, completedDays[date]?.entry || withActivities(dailyOverrides[date], activities, date)]));
     const tripsByEmployee = tripTotals(dutyTrips({ employees: employeesData, duties: approvedDuties, dailyReports })
       .filter(trip => datesList.includes(trip.date)));
     return employeesData.map(emp => {
@@ -306,7 +314,7 @@ export default function IndividualLeaveSummaryReport({
         if (reportType === 'daily') {
           // Saved daily reports, completed with live scans and leave
           datesList.forEach(date => {
-            const dayRecord = completedDays[date]?.entry || dailyOverrides[date];
+            const dayRecord = completedDays[date]?.entry || withActivities(dailyOverrides[date], activities, date);
             if (dayRecord && dayRecord.statuses) {
               const status = dayRecord.statuses[emp.id];
               if (status) {
@@ -355,7 +363,7 @@ export default function IndividualLeaveSummaryReport({
         }
       };
     });
-  }, [employeesData, reportType, datesList, dailyOverrides, completedDays, approvedDuties, activeMonthsKeys, checkedCats]);
+  }, [employeesData, reportType, datesList, dailyOverrides, completedDays, approvedDuties, activities, activeMonthsKeys, checkedCats]);
 
   // Split into left and right tables
   const halfLength = Math.ceil(processedEmployees.length / 2);
@@ -509,7 +517,7 @@ export default function IndividualLeaveSummaryReport({
                 />
               </div>
               <div style={{ display: 'flex', alignItems: 'center', fontSize: '0.72rem', color: 'var(--text-muted)', background: 'rgba(255,255,255,0.01)', border: '1px dashed var(--border-color)', padding: '10px', borderRadius: '8px' }}>
-                💡 ใช้รายงานที่บันทึกในเมนู "ออกรายงานประจำวัน" แล้วเติมข้อมูลสแกนและใบลาที่อนุมัติแล้วให้คนที่ยังขึ้นว่าขาด สถานะที่แก้ด้วยมือจะไม่ถูกเปลี่ยน
+                💡 ใช้รายงานที่บันทึกในเมนู "ออกรายงานประจำวัน" แล้วเติมข้อมูลสแกน ใบลาที่อนุมัติแล้ว และวันกิจกรรม ให้คนที่ยังขึ้นว่าขาด สถานะที่แก้ด้วยมือจะไม่ถูกเปลี่ยน
               </div>
             </>
           ) : (
@@ -574,14 +582,14 @@ export default function IndividualLeaveSummaryReport({
               )}
             </div>
             {liveSummary.builtDays.length > 0 && (
-              <div>วันที่ยังไม่มีใครบันทึก สร้างจากข้อมูลสแกน: {liveSummary.builtDays.map(formatDateThaiBE).join(', ')}</div>
+              <div>วันที่ยังไม่มีใครบันทึก สร้างจากข้อมูลสแกนและวันกิจกรรม: {liveSummary.builtDays.map(formatDateThaiBE).join(', ')}</div>
             )}
             {liveSummary.corrected.length > 0 && (
               <details>
                 <summary style={{ cursor: 'pointer' }}>แก้จากรายงานที่บันทึกไว้ {liveSummary.corrected.length} รายการ</summary>
                 <ul style={{ margin: '6px 0 0 18px' }}>
                   {liveSummary.corrected.map(f => (
-                    <li key={`${f.date}-${f.id}`}>{formatDateThaiBE(f.date)}: {f.name} — {f.from ? STATUS_LABEL[f.from] : 'ไม่มีข้อมูล'} → {STATUS_LABEL[f.to]}</li>
+                    <li key={`${f.date}-${f.id}`}>{formatDateThaiBE(f.date)}: {f.name} — {f.from ? STATUS_LABEL[f.from] : 'ไม่มีข้อมูล'} → {STATUS_LABEL[f.to]}{f.activity ? ` (🎪 ${f.activity})` : ''}</li>
                   ))}
                 </ul>
               </details>

@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { getSupabaseConfig } from '../config/supabaseConfig.js';
 import { currentFiscalYear } from '../utils/fiscalYear.js';
 import { loadHolidays } from '../utils/holidays.js';
+import { participantsOn } from '../utils/activityDays.js';
 import { cleanLeaveReason } from '../utils/leaveReason.js';
 import { isOwnRequest, nameLikePattern } from '../utils/requestOwner.js';
 import { fetchApprovedLeave, loadQuotas, remainingBalances } from '../utils/leaveBalances.js';
@@ -120,7 +121,7 @@ const mapAttendanceStatus = (row) => {
   return 'present';
 };
 
-const MyDashboard = ({ currentUser, employeesData = [], overridesVersion = 0 }) => {
+const MyDashboard = ({ currentUser, employeesData = [], overridesVersion = 0, activities = null }) => {
   const { users, updateProfile } = useAuth();
   
   const [leaveRequests, setLeaveRequests] = useState([]);
@@ -391,6 +392,7 @@ const MyDashboard = ({ currentUser, employeesData = [], overridesVersion = 0 }) 
   
   if (computedStatus === 'absent' && !loading && !checkingTodayStatus) {
     const isDuty = dutyRequests.some(r => (r.status === 'approved' || r.status === 'completed') && r.duty_date === todayStr);
+    const activity = participantsOn(activities, todayStr).get(String(employee?.id));
     const leave = leaveRequests.find(r => {
       if (r.status !== 'approved') return false;
       const start = new Date(r.start_date).getTime();
@@ -407,6 +409,8 @@ const MyDashboard = ({ currentUser, employeesData = [], overridesVersion = 0 }) 
         computedStatus = 'leave';
         leaveLabel = leave.leave_type;
       }
+    } else if (activity) {
+      computedStatus = 'gov';
     } else {
       // Check if it's weekend or holiday
       const dow = new Date(todayStr).getDay();
