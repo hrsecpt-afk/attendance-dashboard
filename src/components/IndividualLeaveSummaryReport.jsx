@@ -10,7 +10,7 @@ import { dutyTrips, tripTotals, hoursToDays } from '../utils/dutyTrips.js';
 
 const STATUS_LABEL = {
   present: 'มาปกติ', absent: 'ขาด', late: 'มาสาย', gov: 'ไปราชการ',
-  sick: 'ลาป่วย', personal: 'ลากิจ', vacation: 'ลาพักผ่อน', maternity: 'ลาคลอด'
+  sick: 'ลาป่วย', personal: 'ลากิจ', vacation: 'ลาพักผ่อน', maternity: 'ลาคลอด', ordination: 'ลาอุปสมบท'
 };
 // A working day that has come: an activity planned for next week must not turn
 // into a report with everybody else absent.
@@ -45,30 +45,15 @@ const LEAVE_CATEGORIES = [
   { key: 'personal', label: 'ลากิจ', hasDays: true, hasCount: true },
   { key: 'late', label: 'มาสาย', hasDays: false, hasCount: true },
   { key: 'vacation', label: 'ลาพักผ่อน', hasDays: true, hasCount: true },
+  { key: 'maternity', label: 'ลาคลอด', hasDays: true, hasCount: true },
+  { key: 'ordination', label: 'ลาอุปสมบท', hasDays: true, hasCount: true },
   { key: 'outOfArea', label: 'ออกนอกสถานที่', hasDays: true, hasCount: true }
 ];
 
 const getLeaveValueMonthly = (leavesObj, catKey, mode) => {
-  if (!leavesObj) return 0;
-  if (catKey === 'absent') {
-    return mode === 'days' ? (leavesObj.absent || 0) : 0;
-  }
-  if (catKey === 'sick') {
-    return mode === 'days' ? (leavesObj.sick?.days || 0) : (leavesObj.sick?.count || 0);
-  }
-  if (catKey === 'personal') {
-    return mode === 'days' ? (leavesObj.personal?.days || 0) : (leavesObj.personal?.count || 0);
-  }
-  if (catKey === 'late') {
-    return mode === 'count' ? (leavesObj.late?.count || 0) : 0;
-  }
-  if (catKey === 'vacation') {
-    return mode === 'days' ? (leavesObj.vacation?.days || 0) : (leavesObj.vacation?.count || 0);
-  }
-  if (catKey === 'outOfArea') {
-    return mode === 'days' ? (leavesObj.outOfArea?.days || 0) : (leavesObj.outOfArea?.count || 0);
-  }
-  return 0;
+  const category = LEAVE_CATEGORIES.find(cat => cat.key === catKey);
+  if (!(mode === 'days' ? category.hasDays : category.hasCount)) return 0;
+  return (catKey === 'absent' ? leavesObj?.absent : leavesObj?.[catKey]?.[mode]) || 0;
 };
 
 // Helper to convert date YYYY-MM-DD into "วันที d เดือน พ.ศ. BE"
@@ -138,6 +123,8 @@ export default function IndividualLeaveSummaryReport({
     personal: true,
     late: true,
     vacation: false,
+    maternity: false,
+    ordination: false,
     outOfArea: false
   });
 

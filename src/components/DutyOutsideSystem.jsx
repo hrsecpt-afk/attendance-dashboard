@@ -1,6 +1,9 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { readSession } from '../utils/authSession.js';
 import PrintableDutyPdf from './PrintableDutyPdf';
+import SignatureModal from './SignatureModal.jsx';
+import { setAppState } from '../utils/appState.js';
+import { buildSignatureRecord, dutySignatureKey } from '../utils/leaveSignature.js';
 import { useAuth } from '../context/AuthContext';
 import { getSupabaseConfig } from '../config/supabaseConfig.js';
 import { canManageRequest } from '../utils/requestOwner.js';
@@ -803,6 +806,20 @@ const DutyOutsideSystem = ({ employeesData }) => {
     }
   };
 
+  // Approving and rejecting are signed, as for leave: the decision goes out
+  // only once the signature itself has been saved. Sending a request back for
+  // correction is not a decision and needs none.
+  const [signTarget, setSignTarget] = useState(null); // { requestId, status }
+  const handleSignedDecision = async (image) => {
+    const { requestId, status } = signTarget;
+    const saved = await setAppState(dutySignatureKey(requestId), buildSignatureRecord({
+      image, status, signerName: currentUser?.displayName || '', signedAt: new Date().toISOString(),
+    }));
+    if (!saved) throw new Error('บันทึกลายมือชื่อไม่สำเร็จ (เชื่อมต่อฐานข้อมูลไม่ได้) คำขอยังไม่ถูกพิจารณา กรุณาลองใหม่');
+    setSignTarget(null);
+    await handleDirectorAction(requestId, status);
+  };
+
   // Optimistic: the card flips to its new status immediately and the server call runs in the
   // background; only a failure rolls that one request back. No confirm()/alert() round trips.
   const handleDirectorAction = async (requestId, newStatus) => {
@@ -1502,8 +1519,8 @@ const DutyOutsideSystem = ({ employeesData }) => {
                         </div>
                         <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
                           <button onClick={() => { setExpandedReqId(req.id); handleDirectorAction(req.id, 'returned'); }} style={{ padding: '8px 16px', background: 'rgba(139,92,246,0.1)', border: '1px solid rgba(139,92,246,0.3)', color: '#8b5cf6', borderRadius: '8px', cursor: 'pointer', fontSize: '0.82rem', fontWeight: 700 }}>🔄 ส่งกลับแก้ไข</button>
-                          <button onClick={() => { setExpandedReqId(req.id); handleDirectorAction(req.id, 'rejected'); }} style={{ padding: '8px 16px', background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', color: 'var(--red)', borderRadius: '8px', cursor: 'pointer', fontSize: '0.82rem', fontWeight: 700 }}>❌ ไม่อนุมัติ</button>
-                          <button onClick={() => { setExpandedReqId(req.id); handleDirectorAction(req.id, 'approved'); }} className="glow-button" style={{ padding: '8px 20px', borderRadius: '8px', cursor: 'pointer', fontSize: '0.82rem', fontWeight: 700 }}>✓ อนุมัติ</button>
+                          <button onClick={() => { setExpandedReqId(req.id); setSignTarget({ requestId: req.id, status: 'rejected' }); }} style={{ padding: '8px 16px', background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', color: 'var(--red)', borderRadius: '8px', cursor: 'pointer', fontSize: '0.82rem', fontWeight: 700 }}>❌ ไม่อนุมัติ</button>
+                          <button onClick={() => { setExpandedReqId(req.id); setSignTarget({ requestId: req.id, status: 'approved' }); }} className="glow-button" style={{ padding: '8px 20px', borderRadius: '8px', cursor: 'pointer', fontSize: '0.82rem', fontWeight: 700 }}>✓ อนุมัติ</button>
                         </div>
                       </div>
                     </div>
@@ -1908,6 +1925,19 @@ const DutyOutsideSystem = ({ employeesData }) => {
       {activePrintRequest && (
         <PrintableDutyPdf request={activePrintRequest} onClose={() => setActivePrintRequest(null)} />
       )}
+      {signTarget && (() => {
+        const target = requests.find(r => r.id === signTarget.requestId);
+        return target && (
+          <SignatureModal
+            document="ใบขอออกนอกสถานที่"
+            summary={`${target.employee_name} · ${target.duty_type} · ${target.destination} · ${target.hours} ชั่วโมง`}
+            decision={signTarget.status}
+            signerName={currentUser?.displayName}
+            onCancel={() => setSignTarget(null)}
+            onConfirm={handleSignedDecision}
+          />
+        );
+      })()}
     </div>
   );
 };

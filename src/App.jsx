@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { restoreSettingsFromCloud } from './utils/cloudSettings.js';
 import { getAppState, readAppStateForUpdate } from './utils/appState.js';
+import { LEAVE_TYPES } from './utils/leaveTypes.js';
 import { currentFiscalYear, fiscalYearOptions } from './utils/fiscalYear.js';
 import { loadActivities, withActivities } from './utils/activityDays.js';
 import { fetchApprovedDuties, dutyTrips, tripTotals, hoursToDays } from './utils/dutyTrips.js';
@@ -1181,33 +1182,11 @@ function App() {
           const empId = Number(empIdStr);
           if (!agg[empId]) agg[empId] = {};
           if (!agg[empId][details.monthKey]) {
-            agg[empId][details.monthKey] = {
-              absent: 0,
-              sick: 0,
-              late: 0,
-              vacation: 0,
-              maternity: 0,
-              outOfArea: 0,
-              work: 0,
-              personal: 0
-            };
+            agg[empId][details.monthKey] = { absent: 0, late: 0, work: 0, ...Object.fromEntries(LEAVE_TYPES.map(type => [type.field, 0])) };
           }
           
-          if (status === 'late') {
-            agg[empId][details.monthKey].late += 1;
-          } else if (status === 'gov') {
-            agg[empId][details.monthKey].work += 1;
-          } else if (status === 'sick') {
-            agg[empId][details.monthKey].sick += 1;
-          } else if (status === 'absent') {
-            agg[empId][details.monthKey].absent += 1;
-          } else if (status === 'personal') {
-            agg[empId][details.monthKey].personal += 1;
-          } else if (status === 'vacation') {
-            agg[empId][details.monthKey].vacation += 1;
-          } else if (status === 'maternity') {
-            agg[empId][details.monthKey].maternity += 1;
-          }
+          const counter = status === 'gov' ? 'work' : status;
+          if (counter in agg[empId][details.monthKey]) agg[empId][details.monthKey][counter] += 1;
         });
       });
     } catch (e) {
@@ -1242,10 +1221,9 @@ function App() {
             };
           }
           emp.leaves[monthKey].absent = stats.absent;
-          emp.leaves[monthKey].sick = { ...emp.leaves[monthKey].sick, count: stats.sick, days: stats.sick };
-          emp.leaves[monthKey].personal = { ...emp.leaves[monthKey].personal, count: stats.personal, days: stats.personal };
-          emp.leaves[monthKey].vacation = { ...emp.leaves[monthKey].vacation, count: stats.vacation, days: stats.vacation };
-          emp.leaves[monthKey].maternity = { ...emp.leaves[monthKey].maternity, count: stats.maternity, days: stats.maternity };
+          LEAVE_TYPES.forEach(({ field }) => {
+            emp.leaves[monthKey][field] = { ...emp.leaves[monthKey][field], count: stats[field], days: stats[field] };
+          });
           emp.leaves[monthKey].late = { ...emp.leaves[monthKey].late, count: stats.late, days: stats.late };
           emp.leaves[monthKey].work = { ...emp.leaves[monthKey].work, count: stats.work, days: stats.work };
           emp.leaves[monthKey].outOfArea = { ...emp.leaves[monthKey].outOfArea, count: stats.work, days: stats.work };
@@ -1280,6 +1258,7 @@ function App() {
         personal: { count: 0, days: 0 },
         absent: 0,
         maternity: { count: 0, days: 0 },
+        ordination: { count: 0, days: 0 },
         late: { count: 0, days: 0 },
         outOfArea: { count: 0, hours: 0, days: 0 },
         work: { count: 0, days: 0 }
@@ -1304,6 +1283,8 @@ function App() {
           all.vacation.count += mObj.vacation?.count || 0;
           all.maternity.days += mObj.maternity?.days || 0;
           all.maternity.count += mObj.maternity?.count || 0;
+          all.ordination.days += mObj.ordination?.days || 0;
+          all.ordination.count += mObj.ordination?.count || 0;
           all.outOfArea.count += mObj.outOfArea?.count || 0;
           all.outOfArea.days += mObj.outOfArea?.days || 0;
           all.outOfArea.hours += mObj.outOfArea?.hours || 0;
@@ -1317,6 +1298,7 @@ function App() {
         personal: { count: all.personal.count, days: all.personal.days },
         vacation: { count: all.vacation.count, days: all.vacation.days, remaining: parseFloat((30 - all.vacation.days).toFixed(1)) },
         maternity: { count: all.maternity.count, days: all.maternity.days },
+        ordination: all.ordination,
         late: { count: all.late.count, days: all.late.count },
         work: { count: all.work.count, days: all.work.days },
         outOfArea: { count: all.outOfArea.count, hours: parseFloat(all.outOfArea.hours.toFixed(1)), days: parseFloat(all.outOfArea.days.toFixed(1)) }

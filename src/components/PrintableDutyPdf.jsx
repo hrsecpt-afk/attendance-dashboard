@@ -1,7 +1,24 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { getAppState } from '../utils/appState.js';
+import { dutySignatureKey, parseSignatureRecord } from '../utils/leaveSignature.js';
 import { FORM_FONT_FAMILY } from '../utils/formPdf.js';
 
 const PrintableDutyPdf = ({ request, onClose }) => {
+  // The director's signature, shown only for the decision it was made for. A
+  // trip marked as completed afterwards is still an approved one.
+  const decision = request.status === 'completed' ? 'approved' : request.status;
+  const [signature, setSignature] = useState(null);
+  useEffect(() => {
+    if (decision !== 'approved' && decision !== 'rejected') return undefined;
+    let current = true;
+    getAppState(dutySignatureKey(request.id)).then(raw => {
+      const record = parseSignatureRecord(raw);
+      if (current && record?.status === decision) setSignature(record);
+    });
+    return () => { current = false; };
+  }, [request.id, decision]);
+
   const formatDateThai = (dateStr) => {
     if (!dateStr) return '';
     try {
@@ -17,7 +34,10 @@ const PrintableDutyPdf = ({ request, onClose }) => {
     }
   };
 
-  return (
+  // Rendered into <body>: inside the page, an animated (transformed) parent
+  // turns position:fixed into "fixed to that parent", and the form was cut off
+  // above the signatures.
+  return createPortal(
     <div className="print-modal-overlay">
       <div className="print-modal-actions no-print" style={{
         position: 'fixed',
@@ -133,13 +153,13 @@ const PrintableDutyPdf = ({ request, onClose }) => {
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '15px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <span style={{ border: '1px solid #000', width: '14px', height: '14px', display: 'inline-block', textAlign: 'center', lineHeight: '10px' }}>
-                  {request.status === 'approved' ? '✓' : ''}
+                  {decision === 'approved' ? '✓' : ''}
                 </span>
                 <span>อนุญาต</span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <span style={{ border: '1px solid #000', width: '14px', height: '14px', display: 'inline-block', textAlign: 'center', lineHeight: '10px' }}>
-                  {request.status === 'rejected' ? '✓' : ''}
+                  {decision === 'rejected' ? '✓' : ''}
                 </span>
                 <span>ไม่อนุญาต เนื่องจาก..............................................</span>
               </div>
@@ -152,9 +172,11 @@ const PrintableDutyPdf = ({ request, onClose }) => {
             )}
 
             <div style={{ marginTop: '30px', textAlign: 'center' }}>
-              <div>(ลงชื่อ).............................................................</div>
+              {signature
+                ? <img src={signature.image} alt="ลายเซ็นผู้อำนวยการ" style={{ maxHeight: '55px', maxWidth: '100%', margin: '0 auto', display: 'block', objectFit: 'contain' }} />
+                : <div>(ลงชื่อ).............................................................</div>}
               <div style={{ marginTop: '5px' }}>ผู้อำนวยการศูนย์การศึกษาพิเศษประจำจังหวัด</div>
-              <div style={{ marginTop: '4px' }}>วันที่......./.............../.......</div>
+              <div style={{ marginTop: '4px' }}>{signature?.signedAt ? `วันที่ ${formatDateThai(signature.signedAt)}` : 'วันที่......./.............../.......'}</div>
             </div>
           </div>
 
@@ -283,7 +305,8 @@ const PrintableDutyPdf = ({ request, onClose }) => {
           }
         }
       `}} />
-    </div>
+    </div>,
+    document.body
   );
 };
 

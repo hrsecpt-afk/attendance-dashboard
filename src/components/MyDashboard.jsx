@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { getSupabaseConfig } from '../config/supabaseConfig.js';
 import { currentFiscalYear } from '../utils/fiscalYear.js';
 import { loadHolidays } from '../utils/holidays.js';
+import { LEAVE_TYPES, leaveTypeOf } from '../utils/leaveTypes.js';
 import { participantsOn } from '../utils/activityDays.js';
 import { cleanLeaveReason } from '../utils/leaveReason.js';
 import { isOwnRequest, nameLikePattern } from '../utils/requestOwner.js';
@@ -403,7 +404,7 @@ const MyDashboard = ({ currentUser, employeesData = [], overridesVersion = 0, ac
     if (isDuty) {
       computedStatus = 'gov';
     } else if (leave) {
-      if (leave.leave_type.includes('ป่วย')) {
+      if (leaveTypeOf(leave.leave_type)?.field === 'sick') {
         computedStatus = 'sick';
       } else {
         computedStatus = 'leave';
@@ -428,6 +429,13 @@ const MyDashboard = ({ currentUser, employeesData = [], overridesVersion = 0, ac
         } catch {}
       }
     }
+  }
+
+  // Leave recorded in the daily report, of any kind but sick leave
+  const recordedLeave = computedStatus !== 'sick' && LEAVE_TYPES.find(type => type.field === computedStatus);
+  if (recordedLeave) {
+    computedStatus = 'leave';
+    leaveLabel = recordedLeave.name;
   }
 
   // Fallback labels for cases where status is overridden but label is empty
@@ -616,6 +624,7 @@ const MyDashboard = ({ currentUser, employeesData = [], overridesVersion = 0, ac
           { label: '🤒 ลาป่วยสะสม', value: `${leaveStats.sick?.days || 0} วัน`, color: 'var(--primary)' },
           { label: '📌 ลากิจสะสม', value: `${leaveStats.personal?.days || 0} วัน`, color: 'var(--cyan)' },
           { label: '👶 ลาคลอดสะสม', value: `${leaveStats.maternity?.days || 0} วัน`, color: 'var(--yellow)' },
+          ...(leaveStats.ordination?.days ? [{ label: '☸️ ลาอุปสมบทสะสม', value: `${leaveStats.ordination.days} วัน`, color: 'var(--primary)' }] : []),
           { label: '🌴 ลาพักผ่อนสะสม', value: `${leaveStats.vacation?.days || 0} วัน`, color: 'var(--green)' },
         ].map(({ label, value, color }) => (
           <div key={label} style={{

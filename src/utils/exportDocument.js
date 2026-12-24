@@ -284,6 +284,28 @@ function copyDocumentStyles(sourceDoc, targetDoc) {
   });
 }
 
+// html2pdf works out page breaks before `onclone` below sets the final fonts and
+// line heights, so its own "avoid" rule misses. Whatever a page end would cut
+// through - a group of names, the signatures - starts on the next page instead.
+function keepBlocksWhole(clonedDoc) {
+  const page = clonedDoc.querySelector('.html2pdf__container');
+  if (!page) return;
+  const { top, width } = page.getBoundingClientRect();
+  const pageHeight = width * 297 / 210;
+  clonedDoc.querySelectorAll('.names-table tr, .signature-table').forEach((node) => {
+    const box = node.getBoundingClientRect(); // earlier ones may have moved it
+    const start = box.top - top;
+    const nextPage = (Math.floor(start / pageHeight) + 1) * pageHeight;
+    if (box.height >= pageHeight || start + box.height <= nextPage) return;
+    const gap = nextPage - start + 24;
+    // A table row takes no margin; its cells take padding.
+    const [targets, side] = node.tagName === 'TR' ? [[...node.cells], 'paddingTop'] : [[node], 'marginTop'];
+    targets.forEach((el) => {
+      el.style[side] = `${(parseFloat(clonedDoc.defaultView.getComputedStyle(el)[side]) || 0) + gap}px`;
+    });
+  });
+}
+
 // Render the HTML report to an actual PDF file and download it immediately.
 export async function exportPdf(htmlContent, filename, title) {
   htmlContent = normalizeSignatureTitles(htmlContent);
@@ -409,6 +431,7 @@ export async function exportPdf(htmlContent, filename, title) {
             ).forEach((node) => {
               node.style.width = '7%';
             });
+            keepBlocksWhole(clonedDoc);
           }
         },
         jsPDF: {

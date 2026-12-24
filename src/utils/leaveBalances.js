@@ -14,23 +14,14 @@ import { getSupabaseConfig } from '../config/supabaseConfig.js';
 import { readAppStateForUpdate, setAppState } from './appState.js';
 import { createEmployeeMatcher } from './dayStatuses.js';
 import { fiscalYearOf, fiscalYearStart } from './fiscalYear.js';
+import { leaveTypeOf } from './leaveTypes.js';
 
 export const DEFAULT_QUOTA = { sick: 30, personal: 45, maternity: 90, vacation: 30, ordination: 120 };
 const QUOTA_KEY = 'leave_quotas';
 const PAGE = 1000;
 
-const FIELD_PREFIXES = [
-  ['ลาป่วย', 'sick'], ['ลากิจ', 'personal'], ['ลาคลอด', 'maternity'],
-  ['ลาพักผ่อน', 'vacation'], ['ลาอุปสมบท', 'ordination'],
-];
-
 // Which entitlement a leave type uses, or null for one that has none.
-export const leaveField = (leaveType) => {
-  const type = String(leaveType || '').trim();
-  if (type in DEFAULT_QUOTA) return type;
-  const found = FIELD_PREFIXES.find(([prefix]) => type.startsWith(prefix));
-  return found ? found[1] : null;
-};
+export const leaveField = (leaveType) => leaveTypeOf(leaveType)?.field ?? null;
 
 // Throws on data it cannot read, so that nobody saves over it.
 export const parseQuotas = (raw) => {

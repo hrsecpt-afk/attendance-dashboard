@@ -5,11 +5,27 @@ import { extractApplicantEmail, sendApprovedLeaveEmail } from '../utils/approved
 import { createPortal } from 'react-dom';
 import { getSupabaseConfig } from '../config/supabaseConfig.js';
 import { fiscalYearOf } from '../utils/fiscalYear.js';
-import { cleanLeaveReason, lastLeaveOf } from '../utils/leaveReason.js';
+import { cleanLeaveReason, lastLeaveOf, leaveTakenOf, ordinationOf } from '../utils/leaveReason.js';
+import { leaveTypeOf } from '../utils/leaveTypes.js';
 import { FORM_FONT_FAMILY, saveFormPdf, formPdfDataUri } from '../utils/formPdf.js';
 
 // autoSendEmail: right after the director signs an approval, email this form
 // to the requester once it has rendered (with the signature in it).
+// Pieces of the official forms: a filled-in blank, a tick box, a Thai date
+const Fill = ({ children, bold }) => (
+  <span style={{ borderBottom: '1px dotted #000', padding: '0 8px', fontWeight: bold ? 'bold' : 'normal' }}>{children || '........................'}</span>
+);
+const Tick = ({ on }) => (
+  <span style={{ display: 'inline-block', width: '14px', height: '14px', border: '1px solid #000', textAlign: 'center', lineHeight: '12px', fontSize: '10pt', verticalAlign: 'middle', marginRight: '4px' }}>
+    {on ? '✓' : ''}
+  </span>
+);
+const ThaiDate = ({ parts, bold }) => (
+  <><Fill bold={bold}>{parts.day}</Fill> เดือน <Fill bold={bold}>{parts.month}</Fill> พ.ศ. <Fill bold={bold}>{parts.year}</Fill></>
+);
+// The form already says วัด
+const withoutWat = (name) => String(name || '').replace(/^วัด\s*/, '');
+
 const PrintableLeavePdf = ({ request, onClose, autoSendEmail = false, emailScriptUrl = '' }) => {
   const [mobilePreviewScale, setMobilePreviewScale] = useState(1);
   // The director's signature for this request, loaded only when its form is opened.
@@ -125,10 +141,15 @@ const PrintableLeavePdf = ({ request, onClose, autoSendEmail = false, emailScrip
   const lastStartThai = parseDateThaiParts(lastLeave.start);
   const lastEndThai = parseDateThaiParts(lastLeave.end);
 
-  const isVacation = Boolean(request.leave_type?.includes('พักผ่อน'));
-  const isSick = Boolean(request.leave_type?.includes('ป่วย'));
-  const isPersonal = Boolean(request.leave_type?.includes('กิจ'));
-  const isMaternity = Boolean(request.leave_type?.includes('คลอด'));
+  const type = leaveTypeOf(request.leave_type);
+  const isVacation = type?.field === 'vacation';
+  const isSick = type?.field === 'sick';
+  const isPersonal = type?.field === 'personal';
+  const isMaternity = type?.field === 'maternity';
+  const isOrdination = type?.field === 'ordination';
+  const ordination = isOrdination ? ordinationOf(request) : null;
+  // 'ลาป่วย (ครึ่งวันเช้า)' as it is; older rows hold only 'sick'
+  const subject = `ขอ${type?.field === request.leave_type ? type.name : request.leave_type || 'ลา'}`;
 
   const cleanReason = cleanLeaveReason(request.reason);
 
@@ -152,17 +173,17 @@ const PrintableLeavePdf = ({ request, onClose, autoSendEmail = false, emailScrip
   const isLastPersonal = Boolean(lastLeave.type?.includes('กิจ'));
   const isLastMaternity = Boolean(lastLeave.type?.includes('คลอด'));
 
-  const pastSick = parseFloat(isLastSick ? lastLeave.days || 0 : 0);
-  const currentSick = isSick ? parseFloat(request.days || 0) : 0;
-  const totalSick = (isSick ? currentSick : 0) + pastSick;
-
-  const pastPersonal = parseFloat(isLastPersonal ? lastLeave.days || 0 : 0);
-  const currentPersonal = isPersonal ? parseFloat(request.days || 0) : 0;
-  const totalPersonal = currentPersonal + pastPersonal;
-
-  const pastMaternity = parseFloat(isLastMaternity ? lastLeave.days || 0 : 0);
-  const currentMaternity = isMaternity ? parseFloat(request.days || 0) : 0;
-  const totalMaternity = currentMaternity + pastMaternity;
+  // Before this was recorded with the request, all there is to go by is the
+  // previous leave.
+  const taken = leaveTakenOf(request) || {
+    sick: isLastSick ? lastLeave.days || 0 : 0,
+    personal: isLastPersonal ? lastLeave.days || 0 : 0,
+    maternity: isLastMaternity ? lastLeave.days || 0 : 0,
+  };
+  const leaveTable = [['sick', 'ป่วย'], ['personal', 'กิจส่วนตัว'], ['maternity', 'คลอดบุตร']].map(([field, name]) => {
+    const now = type?.field === field ? Number(request.days) || 0 : 0;
+    return { field, name, before: taken[field], now, total: parseFloat((taken[field] + now).toFixed(1)) };
+  });
 
   // Attachments arrive in two shapes: an https URL for anything uploaded to Cloudinary,
   // and a base64 data URI for the older rows written before that change (plus the local
@@ -371,7 +392,7 @@ const PrintableLeavePdf = ({ request, onClose, autoSendEmail = false, emailScrip
         
         {/* Document Title */}
         <div style={{ textAlign: 'center', fontWeight: 'bold', fontSize: '18pt', marginBottom: '6px' }}>
-          {isVacation ? 'ใบลาพักผ่อน' : 'ใบลาป่วย ลาคลอดบุตร ลากิจส่วนตัว'}
+          {isVacation ? 'ใบลาพักผ่อน' : isOrdination ? 'ใบลาอุปสมบท' : 'ใบลาป่วย ลาคลอดบุตร ลากิจส่วนตัว'}
         </div>
 
         {/* Header Block: Top Right */}
@@ -388,7 +409,7 @@ const PrintableLeavePdf = ({ request, onClose, autoSendEmail = false, emailScrip
 
         {/* Subject & To Block */}
         <div style={{ marginBottom: '5px' }}>
-          <strong>เรื่อง</strong> {isVacation ? 'ขอลาพักผ่อน' : (request.leave_type?.startsWith('ขอ') ? request.leave_type : (request.leave_type?.startsWith('ลา') ? `ขอ${request.leave_type}` : `ขอลา${request.leave_type || 'ป่วย'}`))}
+          <strong>เรื่อง</strong> {subject}
         </div>
         <div style={{ marginBottom: '10px' }}>
           <strong>เรียน</strong> ผู้อำนวยการศูนย์การศึกษาพิเศษ ประจำจังหวัดปทุมธานี
@@ -428,6 +449,35 @@ const PrintableLeavePdf = ({ request, onClose, autoSendEmail = false, emailScrip
             </div>
             <div style={{ marginBottom: '10px' }}>
               หมายเลขโทรศัพท์ <span style={{ borderBottom: '1px dotted #000', padding: '0 8px', fontWeight: 'bold' }}>{request.phone || '-'}</span>
+            </div>
+          </div>
+        ) : isOrdination ? (
+          /* ORDINATION LEAVE FORM CONTENT (แบบใบลาอุปสมบท) */
+          <div style={{ lineHeight: '1.5', marginBottom: '14px' }}>
+            <div style={{ textIndent: '1.5cm', marginBottom: '4px' }}>
+              ข้าพเจ้า <Fill bold>{request.employee_name}</Fill> ตำแหน่ง <Fill>{request.position || 'พนักงาน'}</Fill>
+            </div>
+            <div style={{ marginBottom: '4px' }}>
+              สังกัด <Fill>ศูนย์การศึกษาพิเศษ ประจำจังหวัดปทุมธานี สำนักบริหารงานการศึกษาพิเศษ</Fill>
+            </div>
+            <div style={{ marginBottom: '4px' }}>
+              เกิดวันที่ <ThaiDate parts={parseDateThaiParts(ordination.birthDate)} /> เข้ารับราชการเมื่อวันที่ <ThaiDate parts={parseDateThaiParts(ordination.serviceStart)} />
+            </div>
+            <div style={{ marginBottom: '4px' }}>
+              ข้าพเจ้า <Tick on={ordination.ordainedBefore === 'no'} /> ยังไม่เคย&nbsp;&nbsp;<Tick on={ordination.ordainedBefore === 'yes'} /> เคย อุปสมบท
+              บัดนี้มีศรัทธาจะอุปสมบทในพระพุทธศาสนา
+            </div>
+            <div style={{ marginBottom: '4px' }}>
+              ณ วัด <Fill bold>{withoutWat(ordination.temple)}</Fill> ตั้งอยู่ ณ <Fill>{ordination.templeAddress}</Fill> หมายเลขโทรศัพท์ <Fill>{ordination.templePhone}</Fill>
+            </div>
+            <div style={{ marginBottom: '4px' }}>
+              กำหนดอุปสมบทวันที่ <ThaiDate parts={parseDateThaiParts(ordination.ordinationDate)} /> และจะจำพรรษาอยู่ ณ วัด <Fill>{withoutWat(ordination.stayTemple)}</Fill> ตั้งอยู่ ณ <Fill>{ordination.stayAddress}</Fill>
+            </div>
+            <div style={{ marginBottom: '4px' }}>
+              จึงขออนุญาตลาอุปสมบท ตั้งแต่วันที่ <ThaiDate bold parts={startDateThai} /> ถึงวันที่ <ThaiDate bold parts={endDateThai} /> มีกำหนด <Fill bold>{request.days}</Fill> วัน
+            </div>
+            <div style={{ marginBottom: '4px' }}>
+              ในระหว่างลาจะติดต่อข้าพเจ้าได้ที่ <Fill>{request.address || '-'}</Fill> หมายเลขโทรศัพท์ <Fill bold>{request.phone || '-'}</Fill>
             </div>
           </div>
         ) : (
@@ -543,7 +593,7 @@ const PrintableLeavePdf = ({ request, onClose, autoSendEmail = false, emailScrip
                   <div>- คงเหลือสิทธิ์: <strong>{request.vacation_remaining || 0}</strong> วันทำการ</div>
                 </div>
               </div>
-            ) : (
+            ) : isOrdination ? null : (
               /* Sick/Personal/Maternity Left Side Stats display */
               <div style={{ marginBottom: '8px' }}>
                 <div style={{ fontWeight: 'bold', marginBottom: '4px', fontSize: '11.5pt' }}>สถิติการลาในปีงบประมาณนี้</div>
@@ -557,24 +607,14 @@ const PrintableLeavePdf = ({ request, onClose, autoSendEmail = false, emailScrip
                     </tr>
                   </thead>
                   <tbody>
-                    <tr>
-                      <td style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'left' }}>ป่วย</td>
-                      <td style={{ border: '1px solid #000', padding: '2px' }}>{pastSick > 0 ? pastSick : '-'}</td>
-                      <td style={{ border: '1px solid #000', padding: '2px', fontWeight: isSick ? 'bold' : 'normal' }}>{isSick ? request.days : '-'}</td>
-                      <td style={{ border: '1px solid #000', padding: '2px', fontWeight: isSick ? 'bold' : 'normal' }}>{totalSick > 0 ? totalSick : '-'}</td>
-                    </tr>
-                    <tr>
-                      <td style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'left' }}>กิจส่วนตัว</td>
-                      <td style={{ border: '1px solid #000', padding: '2px' }}>{pastPersonal > 0 ? pastPersonal : '-'}</td>
-                      <td style={{ border: '1px solid #000', padding: '2px', fontWeight: isPersonal ? 'bold' : 'normal' }}>{isPersonal ? request.days : '-'}</td>
-                      <td style={{ border: '1px solid #000', padding: '2px', fontWeight: isPersonal ? 'bold' : 'normal' }}>{totalPersonal > 0 ? totalPersonal : '-'}</td>
-                    </tr>
-                    <tr>
-                      <td style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'left' }}>คลอดบุตร</td>
-                      <td style={{ border: '1px solid #000', padding: '2px' }}>{pastMaternity > 0 ? pastMaternity : '-'}</td>
-                      <td style={{ border: '1px solid #000', padding: '2px', fontWeight: isMaternity ? 'bold' : 'normal' }}>{isMaternity ? request.days : '-'}</td>
-                      <td style={{ border: '1px solid #000', padding: '2px', fontWeight: isMaternity ? 'bold' : 'normal' }}>{totalMaternity > 0 ? totalMaternity : '-'}</td>
-                    </tr>
+                    {leaveTable.map(row => (
+                      <tr key={row.field}>
+                        <td style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'left' }}>{row.name}</td>
+                        <td style={{ border: '1px solid #000', padding: '2px' }}>{row.before || '-'}</td>
+                        <td style={{ border: '1px solid #000', padding: '2px', fontWeight: row.now ? 'bold' : 'normal' }}>{row.now || '-'}</td>
+                        <td style={{ border: '1px solid #000', padding: '2px', fontWeight: row.now ? 'bold' : 'normal' }}>{row.total || '-'}</td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>

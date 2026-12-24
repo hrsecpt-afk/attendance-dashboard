@@ -1,7 +1,8 @@
 // ============================================================================
-// The director's hand-drawn signature on a leave decision
+// The director's hand-drawn signature on a leave or duty decision
 // ----------------------------------------------------------------------------
-// One record per request in app_state (`leave_signature:<id>`), loaded only
+// One record per request in app_state (`leave_signature:<id>`, and
+// `duty_signature:<id>` for trips out of the workplace), loaded only
 // when that request's form is opened. Not in leave_requests.director_comment:
 // that column is downloaded for every request by the list (200 rows), the
 // notification bell (every minute, in every open tab) and MyDashboard, and the
@@ -12,6 +13,7 @@
 const PNG_DATA_URL = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/;
 
 export const signatureStateKey = (requestId) => `leave_signature:${requestId}`;
+export const dutySignatureKey = (requestId) => `duty_signature:${requestId}`;
 
 // Bounding box of the ink on a canvas (RGBA pixels), or null for an empty pad.
 export const findInkBounds = (rgba, width, height, alphaThreshold = 10) => {
