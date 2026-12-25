@@ -28,7 +28,8 @@ const exportSignature = (canvas) => {
   return out.toDataURL('image/png');
 };
 
-const SignatureModal = ({ request, decision, signerName, onCancel, onConfirm }) => {
+// `document`: what is being signed; `summary`: one line on whose and what.
+const SignatureModal = ({ document: documentName, summary, decision, signerName, onCancel, onConfirm }) => {
   const canvasRef = useRef(null);
   const drawingRef = useRef(false);
   const [hasInk, setHasInk] = useState(false);
@@ -111,15 +112,15 @@ const SignatureModal = ({ request, decision, signerName, onCancel, onConfirm }) 
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={isApprove ? 'ลงนามอนุมัติใบลา' : 'ลงนามไม่อนุมัติใบลา'}
+      aria-label={`${isApprove ? 'ลงนามอนุมัติ' : 'ลงนามไม่อนุมัติ'}${documentName}`}
       style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.65)', zIndex: 2000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '12px' }}
     >
       <div className="glass-panel" style={{ width: '100%', maxWidth: '560px', padding: '18px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
         <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 800, color: isApprove ? 'var(--green)' : 'var(--red)' }}>
-          {isApprove ? '✍️ ลงนามอนุมัติ' : '✍️ ลงนามไม่อนุมัติ'}
+          ✍️ {isApprove ? 'ลงนามอนุมัติ' : 'ลงนามไม่อนุมัติ'}{documentName}
         </h3>
         <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: 1.5 }}>
-          {request.employee_name} · {request.leave_type} · {request.days} วัน
+          {summary}
         </div>
 
         <canvas

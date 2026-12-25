@@ -1,7 +1,10 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import SignatureModal from './SignatureModal.jsx';
 import { signatureStateKey, buildSignatureRecord } from '../utils/leaveSignature.js';
-import { cleanLeaveReason, lastLeaveTag } from '../utils/leaveReason.js';
+import {
+  cleanLeaveReason, lastLeaveTag, leaveTakenTag, ordinationTag, EMPTY_ORDINATION,
+} from '../utils/leaveReason.js';
+import { LEAVE_TYPES, leaveTypeOf, leaveUnit, countLeaveDays } from '../utils/leaveTypes.js';
 import { cleanNameForMatch } from '../utils/nameMatch.js';
 import { isValidEmail } from '../utils/approvedLeaveEmail.js';
 import { setAppState } from '../utils/appState.js';
@@ -13,7 +16,7 @@ import PrintableLeavePdf from './PrintableLeavePdf';
 import { uploadAttachment } from '../utils/cloudinaryUpload.js';
 import { useAuth } from '../context/AuthContext';
 import HolidayCalendar from './HolidayCalendar';
-import { loadHolidays, countWorkingDays } from '../utils/holidays.js';
+import { loadHolidays } from '../utils/holidays.js';
 import { getSupabaseConfig } from '../config/supabaseConfig.js';
 import { currentFiscalYear, fiscalYearOf } from '../utils/fiscalYear.js';
 import { rosterEditBlockedReason } from '../utils/rosterGuard.js';
@@ -182,6 +185,9 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
   const [vacationAccumulated, setVacationAccumulated] = useState(0);
   const [vacationQuotaCurrentYear, setVacationQuotaCurrentYear] = useState(10);
   const [vacationTaken, setVacationTaken] = useState(0);
+  // Days already taken this fiscal year, for the table on the general form
+  const [leaveTaken, setLeaveTaken] = useState({ sick: 0, personal: 0, maternity: 0 });
+  const [ordination, setOrdination] = useState(EMPTY_ORDINATION);
 
   // Add Employee Form States
   const [newEmpName, setNewEmpName] = useState('');
@@ -561,7 +567,8 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     // Days carried over are only known once somebody has set the entitlement.
     const currentYearQuota = 10;
     const custom = customQuotaFor(quotas, person.id);
-    const entitlement = quotaFor(quotas, person.id).vacation;
+    const entitlement = quotaFor(quotas, person.id);
+    const takenOf = (field) => parseFloat((entitlement[field] - (balances[person.id]?.[field] ?? entitlement[field])).toFixed(1));
     return JSON.stringify({
       lastType: last ? LAST_LEAVE_NAME[leaveField(last.leave_type)] : '',
       lastStart: last?.start_date || '',
@@ -569,13 +576,14 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
       lastDays: last?.days || '',
       accumulated: custom ? Math.max(0, custom.vacation - currentYearQuota) : 0,
       currentYearQuota,
-      taken: parseFloat((entitlement - (balances[person.id]?.vacation ?? entitlement)).toFixed(1)),
+      taken: takenOf('vacation'),
+      leaveTaken: { sick: takenOf('sick'), personal: takenOf('personal'), maternity: takenOf('maternity') },
     });
   }, [employeesData, selectedEmployeeId, requests, balances, quotas]);
 
   useEffect(() => {
     const d = formDefaults ? JSON.parse(formDefaults)
-      : { lastType: '', lastStart: '', lastEnd: '', lastDays: '', accumulated: 0, currentYearQuota: 10, taken: 0 };
+      : { lastType: '', lastStart: '', lastEnd: '', lastDays: '', accumulated: 0, currentYearQuota: 10, taken: 0, leaveTaken: { sick: 0, personal: 0, maternity: 0 } };
     setLastLeaveType(d.lastType);
     setLastLeaveStartDate(d.lastStart);
     setLastLeaveEndDate(d.lastEnd);
@@ -583,6 +591,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     setVacationAccumulated(d.accumulated);
     setVacationQuotaCurrentYear(d.currentYearQuota);
     setVacationTaken(d.taken);
+    setLeaveTaken(d.leaveTaken);
   }, [formDefaults, leaveType]);
 
   // Save Settings callback
@@ -605,14 +614,13 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     alert('💾 บันทึกการตั้งค่าระบบเรียบร้อยแล้ว!');
   };
 
-  // Working day calculator — skips weekends AND Thai public holidays
-  const calculatedDaysCount = useMemo(() => {
-    const rawCount = countWorkingDays(startDate, endDate, holidays);
-    if (rawCount === 1 && (leaveTimeSlot === 'morning' || leaveTimeSlot === 'afternoon')) {
-      return 0.5;
-    }
-    return rawCount;
-  }, [startDate, endDate, holidays, leaveTimeSlot]);
+  // How long the leave is, counted the way its kind is counted
+  const selectedType = leaveTypeOf(leaveType);
+  const slot = selectedType.halfDay ? leaveTimeSlot : 'full';
+  const calculatedDaysCount = useMemo(
+    () => countLeaveDays({ leaveType, start: startDate, end: endDate, holidays, slot }),
+    [leaveType, startDate, endDate, holidays, slot]
+  );
 
   const vacationQuotaTotal = (parseFloat(vacationAccumulated) || 0) + (parseFloat(vacationQuotaCurrentYear) || 0);
   // After this request, as the form shows it.
@@ -620,7 +628,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
 
   // Number of public holidays that fall on weekdays in the selected range
   const holidaysInRange = useMemo(() => {
-    if (!startDate || !endDate) return [];
+    if (!startDate || !endDate || selectedType.calendarDays) return [];
     const s = new Date(startDate);
     const e = new Date(endDate);
     return holidays.filter(h => {
@@ -628,7 +636,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
       const dow = d.getDay();
       return d >= s && d <= e && dow !== 0 && dow !== 6;
     });
-  }, [startDate, endDate, holidays]);
+  }, [startDate, endDate, holidays, selectedType]);
 
   const selectedEmployee = useMemo(() => {
     return employeesData.find(emp => String(emp.id) === String(selectedEmployeeId)) || null;
@@ -637,19 +645,8 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
   // What the selected person has left, in the fiscal year the leave falls in
   const currentBalance = selectedEmployeeId ? balances[selectedEmployeeId] || DEFAULT_QUOTA : null;
 
-  const formatLeaveType = (type) => {
-    if (!type) return '-';
-    const map = {
-      sick: 'ลาป่วย',
-      personal: 'ลากิจส่วนตัว',
-      vacation: 'ลาพักผ่อน',
-      maternity: 'ลาคลอดบุตร',
-      wifeAssist: 'ลาไปช่วยเหลือภริยาที่คลอดบุตร',
-      ordination: 'ลาอุปสมบท / พิธีฮัจญ์',
-      military: 'ลาระดมพล / ทหาร',
-    };
-    return map[type] || type;
-  };
+  // Older rows hold 'sick' and the like
+  const formatLeaveType = (type) => (leaveTypeOf(type)?.field === type ? leaveTypeOf(type).name : type || '-');
 
   // ── Opening one request from the Telegram button (?view=leave&request=<id>) ──
   const [focusRequestId, setFocusRequestId] = useState(() => readRequestIdFromSearch(window.location.search));
@@ -735,26 +732,50 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
   const sendStatusUpdateNotification = (req) =>
     postTelegram(buildLeaveStatusMessage(req, { appUrl: PUBLIC_APP_URL, formatDate: formatDateThai }));
 
+  // The parts of a request that its kind of leave decides, for the preview and
+  // for the row that is stored.
+  const buildLeaveDetails = () => {
+    const isVacation = selectedType.field === 'vacation';
+    return {
+      leave_type: slot === 'morning' ? `${leaveType} (ครึ่งวันเช้า)` : slot === 'afternoon' ? `${leaveType} (ครึ่งวันบ่าย)` : leaveType,
+      days: calculatedDaysCount,
+      vacation_accumulated: isVacation ? parseFloat(vacationAccumulated) || 0 : null,
+      vacation_quota_current_year: isVacation ? parseFloat(vacationQuotaCurrentYear) || 0 : null,
+      vacation_quota_total: isVacation ? vacationQuotaTotal : null,
+      vacation_taken: isVacation ? parseFloat(vacationTaken) || 0 : null,
+      vacation_remaining: isVacation ? vacationRemaining : null
+    };
+  };
+  // What has no column of its own goes into the reason: see leaveReason.js
+  const detailTags = () => {
+    if (selectedType.field === 'ordination') return ordinationTag(ordination);
+    if (selectedType.field === 'vacation') return '';
+    return [
+      lastLeaveTag({ type: lastLeaveType, start: lastLeaveStartDate, end: lastLeaveEndDate, days: lastLeaveDays }),
+      leaveTakenTag(leaveTaken),
+    ].filter(Boolean).join(' ');
+  };
+  // '' when the dates and details are complete enough to go on
+  const requestProblem = () => {
+    if (!startDate || !endDate) return 'โปรดระบุช่วงวันที่เริ่มและสิ้นสุดการลา';
+    if (endDate < startDate) return 'วันสิ้นสุดการลาต้องไม่ก่อนวันเริ่มลา';
+    if (calculatedDaysCount <= 0) return `ช่วงที่เลือกเป็นวันหยุดทั้งหมด ${leaveType}นับเฉพาะวันทำการ`;
+    if (selectedType.field === 'ordination' && !ordination.temple.trim()) return 'โปรดระบุวัดที่จะอุปสมบท';
+    return '';
+  };
+
   const handlePreviewForm = () => {
     setFormError('');
     if (!selectedEmployeeId) {
       setFormError('❌ โปรดเลือกชื่อผู้ขอลา');
       return;
     }
-    if (!startDate || !endDate) {
-      setFormError('❌ โปรดระบุช่วงวันที่เริ่มและสิ้นสุดการลา');
-      return;
-    }
-    if (calculatedDaysCount <= 0) {
-      setFormError('❌ จำนวนวันลาต้องมากกว่า 0 วันทำการ (และไม่ใช่วันหยุดเสาร์-อาทิตย์)');
+    const problem = requestProblem();
+    if (problem) {
+      setFormError(`❌ ${problem}`);
       return;
     }
 
-    const finalLeaveType = leaveTimeSlot === 'morning' 
-      ? `${leaveType} (ครึ่งวันเช้า)` 
-      : leaveTimeSlot === 'afternoon' 
-      ? `${leaveType} (ครึ่งวันบ่าย)` 
-      : leaveType;
 
     const tempRequest = {
       id: `temp-preview`,
@@ -762,29 +783,16 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
       employee_name: selectedEmployee?.name || '',
       position: selectedEmployee?.position || '',
       location: selectedEmployee?.location || '',
-      leave_type: finalLeaveType,
       start_date: startDate,
       end_date: endDate,
-      days: calculatedDaysCount,
-      reason: reason.trim() || 'ยื่นคำขอลาออนไลน์เพื่อประกอบการพิจารณา',
+      reason: `${reason.trim()} ${detailTags()}`.trim(),
       phone: phone.trim() || '-',
       address: address.trim() || '-',
       attachment_url: attachmentPreview || (attachmentName ? `file://${attachmentName}` : null),
       status: 'pending',
       director_comment: '',
       created_at: new Date().toISOString(),
-
-      // Detailed Form Columns
-      last_leave_type: ['ลาป่วย', 'ลากิจ', 'ลาคลอด'].includes(leaveType) ? lastLeaveType || null : null,
-      last_leave_start_date: ['ลาป่วย', 'ลากิจ', 'ลาคลอด'].includes(leaveType) && lastLeaveStartDate ? lastLeaveStartDate : null,
-      last_leave_end_date: ['ลาป่วย', 'ลากิจ', 'ลาคลอด'].includes(leaveType) && lastLeaveEndDate ? lastLeaveEndDate : null,
-      last_leave_days: ['ลาป่วย', 'ลากิจ', 'ลาคลอด'].includes(leaveType) && lastLeaveDays ? parseFloat(lastLeaveDays) : null,
-
-      vacation_accumulated: leaveType === 'ลาพักผ่อน' ? parseFloat(vacationAccumulated) || 0 : null,
-      vacation_quota_current_year: leaveType === 'ลาพักผ่อน' ? parseFloat(vacationQuotaCurrentYear) || 0 : null,
-      vacation_quota_total: leaveType === 'ลาพักผ่อน' ? vacationQuotaTotal : null,
-      vacation_taken: leaveType === 'ลาพักผ่อน' ? parseFloat(vacationTaken) || 0 : null,
-      vacation_remaining: leaveType === 'ลาพักผ่อน' ? vacationRemaining : null
+      ...buildLeaveDetails()
     };
 
     setActivePrintRequest(tempRequest);
@@ -800,12 +808,9 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
       setFormError('❌ โปรดเลือกชื่อผู้ขอลาให้ถูกต้อง (ไม่พบข้อมูลในระบบ)');
       return;
     }
-    if (!startDate || !endDate) {
-      setFormError('❌ โปรดระบุช่วงวันที่เริ่มและสิ้นสุดการลา');
-      return;
-    }
-    if (calculatedDaysCount <= 0) {
-      setFormError('❌ จำนวนวันลาต้องมากกว่า 0 วันทำการ (และไม่ใช่วันหยุดเสาร์-อาทิตย์)');
+    const problem = requestProblem();
+    if (problem) {
+      setFormError(`❌ ${problem}`);
       return;
     }
     if (applicantEmail.trim() && !isValidEmail(applicantEmail)) {
@@ -819,15 +824,10 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     const balKey = leaveField(leaveType);
     const balanceRemaining = currentBalance[balKey];
     if (calculatedDaysCount > balanceRemaining) {
-      setFormError(`❌ จำนวนวันลาพักผ่อน/ลานี้ เกินจากสิทธิ์คงเหลือของคุณในปีงบประมาณ ${balanceYear} (คงเหลือสิทธิ์ ${balanceRemaining} วัน)`);
+      setFormError(`❌ ${leaveType} ${calculatedDaysCount} ${leaveUnit(leaveType)} เกินสิทธิ์คงเหลือในปีงบประมาณ ${balanceYear} (คงเหลือ ${balanceRemaining} ${leaveUnit(leaveType)})`);
       return;
     }
 
-    const finalLeaveType = leaveTimeSlot === 'morning'
-      ? `${leaveType} (ครึ่งวันเช้า)`
-      : leaveTimeSlot === 'afternoon'
-      ? `${leaveType} (ครึ่งวันบ่าย)`
-      : leaveType;
 
     // The attachment goes to Cloudinary and only its URL is stored. Writing the base64
     // preview into the row instead is what pushed leave_requests to 47 MB and drained
@@ -852,12 +852,8 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     }
 
     const approvalToken = generateApprovalToken();
-    // The table has no columns for the previous leave; sending them anyway made
-    // it reject the row, and the retry dropped the vacation figures as well.
-    const lastLeave = ['ลาป่วย', 'ลากิจ', 'ลาคลอด'].includes(leaveType)
-      ? lastLeaveTag({ type: lastLeaveType, start: lastLeaveStartDate, end: lastLeaveEndDate, days: lastLeaveDays }) : '';
     const enrichedReason = [
-      reason.trim(), applicantEmail.trim() && `[EMAIL:${applicantEmail.trim()}]`, lastLeave, `[TOKEN:${approvalToken}]`,
+      reason.trim(), applicantEmail.trim() && `[EMAIL:${applicantEmail.trim()}]`, detailTags(), `[TOKEN:${approvalToken}]`,
     ].filter(Boolean).join(' ');
 
     const newRequest = {
@@ -866,10 +862,8 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
       employee_name: selectedEmployee?.name || '',
       position: selectedEmployee?.position || '',
       location: selectedEmployee?.location || '',
-      leave_type: finalLeaveType,
       start_date: startDate,
       end_date: endDate,
-      days: calculatedDaysCount,
       reason: enrichedReason,
       phone: phone.trim(),
       address: address.trim(),
@@ -877,13 +871,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
       status: 'pending',
       director_comment: '',
       created_at: new Date().toISOString(),
-
-      // Detailed Form Columns
-      vacation_accumulated: leaveType === 'ลาพักผ่อน' ? parseFloat(vacationAccumulated) || 0 : null,
-      vacation_quota_current_year: leaveType === 'ลาพักผ่อน' ? parseFloat(vacationQuotaCurrentYear) || 0 : null,
-      vacation_quota_total: leaveType === 'ลาพักผ่อน' ? vacationQuotaTotal : null,
-      vacation_taken: leaveType === 'ลาพักผ่อน' ? parseFloat(vacationTaken) || 0 : null,
-      vacation_remaining: leaveType === 'ลาพักผ่อน' ? vacationRemaining : null
+      ...buildLeaveDetails()
     };
 
     setLoading(true);
@@ -993,6 +981,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
       setAddress('');
       setAttachmentName('');
       setLeaveTimeSlot('full');
+      setOrdination(EMPTY_ORDINATION);
     } catch (err) {
       setFormError(`❌ ยื่นใบลาล้มเหลว: ${err.message}`);
     } finally {
@@ -1257,7 +1246,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
     const result = {
       pending: 0,
       todayLeavers: [],
-      breakdown: { 'ลาป่วย': 0, 'ลากิจ': 0, 'ลาคลอด': 0, 'ลาพักผ่อน': 0, 'ลาอุปสมบท': 0 },
+      breakdown: Object.fromEntries(LEAVE_TYPES.map(type => [type.name, 0])), // this fiscal year
       frequent: []
     };
 
@@ -1266,11 +1255,8 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
         result.pending++;
       }
       if (req.status === 'approved') {
-        // Count total approved leaves by category (handles half-day suffixes like "ลาป่วย (ครึ่งวันเช้า)")
-        const baseType = req.leave_type ? req.leave_type.split(' ')[0] : '';
-        if (result.breakdown[baseType] !== undefined) {
-          result.breakdown[baseType] += req.days;
-        }
+        const type = leaveTypeOf(req.leave_type);
+        if (type && fiscalYearOf(req.start_date) === thisYear) result.breakdown[type.name] += Number(req.days) || 0;
 
         // Today Check
         if (today >= req.start_date && today <= req.end_date) {
@@ -1292,7 +1278,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
       .slice(0, 5);
 
     return result;
-  }, [requests]);
+  }, [requests, thisYear]);
 
   // Sync role to switch default active tabs
   const handleRoleChange = (newRole) => {
@@ -1476,11 +1462,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
                   onChange={(e) => setLeaveType(e.target.value)}
                   style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--bg-dark)', color: 'var(--text-main)' }}
                 >
-                  <option value="ลาป่วย">ลาป่วย</option>
-                  <option value="ลากิจ">ลากิจ</option>
-                  <option value="ลาคลอด">ลาคลอด</option>
-                  <option value="ลาพักผ่อน">ลาพักผ่อน (ลาพักร้อน)</option>
-                  <option value="ลาอุปสมบท">ลาอุปสมบท</option>
+                  {LEAVE_TYPES.map(type => <option key={type.name} value={type.name}>{type.name}</option>)}
                 </select>
               </div>
             </div>
@@ -1498,13 +1480,13 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
               }}>
                 <span style={{ fontSize: '0.88rem', fontWeight: 600 }}>📊 โควตาสิทธิ์คงเหลือของประเภท [{leaveType}] :</span>
                 <span style={{ fontSize: '1.2rem', fontWeight: 800, color: 'var(--primary)' }}>
-                  {currentBalance[leaveField(leaveType)]} วันทำการ
+                  {currentBalance[leaveField(leaveType)]} {leaveUnit(leaveType)}
                 </span>
               </div>
             )}
 
             {/* 1. สำหรับลาป่วย ลากิจ ลาคลอด: ข้อมูลการลาครั้งสุดท้าย */}
-            {['ลาป่วย', 'ลากิจ', 'ลาคลอด'].includes(leaveType) && selectedEmployeeId && (
+            {['sick', 'personal', 'maternity'].includes(selectedType.field) && selectedEmployeeId && (
               <div style={{
                 background: 'rgba(255,255,255,0.03)',
                 border: '1px solid var(--border-color)',
@@ -1555,6 +1537,55 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
                       placeholder="จำนวนวัน"
                       style={{ width: '100%', padding: '8px 10px', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--bg-dark)', color: 'var(--text-main)', fontSize: '0.82rem' }}
                     />
+                  </div>
+                </div>
+                <h4 style={{ fontSize: '0.85rem', fontWeight: 700, margin: '16px 0 10px 0' }}>ลามาแล้วในปีงบประมาณ {balanceYear} (ไม่รวมครั้งนี้)</h4>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '12px' }}>
+                  {[['sick', 'ป่วย'], ['personal', 'กิจส่วนตัว'], ['maternity', 'คลอดบุตร']].map(([field, name]) => (
+                    <div key={field}>
+                      <label htmlFor={`taken-${field}`} style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '4px' }}>{name} (วัน)</label>
+                      <input
+                        id={`taken-${field}`}
+                        type="number"
+                        min="0"
+                        step="0.5"
+                        value={leaveTaken[field]}
+                        onChange={e => setLeaveTaken({ ...leaveTaken, [field]: e.target.value })}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--bg-dark)', color: 'var(--text-main)', fontSize: '0.82rem' }}
+                      />
+                    </div>
+                  ))}
+                </div>
+                <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginTop: '8px' }}>เติมจากใบลาที่อนุมัติแล้วในระบบ แก้ได้ถ้ามีใบลากระดาษ</div>
+              </div>
+            )}
+
+            {/* 3. สำหรับลาอุปสมบท: ข้อมูลตามแบบใบลาอุปสมบท */}
+            {selectedType.field === 'ordination' && selectedEmployeeId && (
+              <div style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border-color)', borderRadius: '12px', padding: '16px', marginTop: '4px' }}>
+                <h4 style={{ fontSize: '0.9rem', fontWeight: 700, color: 'var(--primary)', margin: '0 0 12px 0' }}>☸️ ข้อมูลตามแบบใบลาอุปสมบท</h4>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }}>
+                  {[
+                    ['birthDate', 'วันเกิด', 'date'],
+                    ['serviceStart', 'วันที่เข้ารับราชการ', 'date'],
+                    ['ordinationDate', 'กำหนดอุปสมบทวันที่', 'date'],
+                    ['temple', 'อุปสมบท ณ วัด *', 'text'],
+                    ['templeAddress', 'วัดตั้งอยู่ที่', 'text'],
+                    ['templePhone', 'โทรศัพท์วัด', 'tel'],
+                    ['stayTemple', 'จำพรรษา ณ วัด', 'text'],
+                    ['stayAddress', 'วัดที่จำพรรษาตั้งอยู่ที่', 'text'],
+                  ].map(([field, name, type]) => (
+                    <div key={field}>
+                      <label htmlFor={`ord-${field}`} style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '4px' }}>{name}</label>
+                      <input id={`ord-${field}`} type={type} value={ordination[field]} onChange={e => setOrdination({ ...ordination, [field]: e.target.value })} style={{ width: '100%', padding: '8px 10px', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--bg-dark)', color: 'var(--text-main)', fontSize: '0.82rem' }} />
+                    </div>
+                  ))}
+                  <div>
+                    <label htmlFor="ord-before" style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '4px' }}>เคยอุปสมบทหรือไม่</label>
+                    <select id="ord-before" value={ordination.ordainedBefore} onChange={e => setOrdination({ ...ordination, ordainedBefore: e.target.value })} style={{ width: '100%', padding: '8px 10px', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--bg-dark)', color: 'var(--text-main)', fontSize: '0.82rem' }}>
+                      <option value="no">ยังไม่เคย</option>
+                      <option value="yes">เคย</option>
+                    </select>
                   </div>
                 </div>
               </div>
@@ -1695,12 +1726,12 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
               <div>
                 <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 600, marginBottom: '6px' }}>⏱️ จำนวนวันลาสุทธิ</label>
                 <div style={{ padding: '9px 12px', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'rgba(0,0,0,0.15)', color: 'var(--cyan)', fontWeight: 'bold', fontSize: '0.95rem', textAlign: 'center' }}>
-                  {calculatedDaysCount} วันทำการ
+                  {calculatedDaysCount} {leaveUnit(leaveType)}
                 </div>
               </div>
             </div>
 
-            {startDate && endDate && startDate === endDate && calculatedDaysCount > 0 && (
+            {selectedType.halfDay && startDate && endDate && startDate === endDate && calculatedDaysCount > 0 && (
               <div style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -1740,6 +1771,12 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
                     </button>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {selectedType.calendarDays && (
+              <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                ℹ️ {leaveType}นับทุกวันต่อเนื่องกัน รวมเสาร์-อาทิตย์และวันหยุดราชการ (ระเบียบการลา พ.ศ. 2555 ข้อ 10)
               </div>
             )}
 
@@ -1963,12 +2000,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
 
           if (historySearchName && !req.employee_name?.toLowerCase().includes(historySearchName.toLowerCase())) return false;
           if (historyFilterType !== 'all') {
-            const formatted = formatLeaveType(req.leave_type);
-            const matchesType = req.leave_type === historyFilterType
-              || req.leave_type?.startsWith(historyFilterType)
-              || formatted === historyFilterType
-              || formatted?.startsWith(historyFilterType);
-            if (!matchesType) return false;
+            if (leaveTypeOf(req.leave_type)?.name !== historyFilterType) return false;
           }
           if (historyFilterDateFrom && req.start_date < historyFilterDateFrom) return false;
           if (historyFilterDateTo && req.end_date > historyFilterDateTo) return false;
@@ -1982,14 +2014,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
           return { color: 'var(--yellow)', bg: 'rgba(245,158,11,0.1)', border: 'rgba(245,158,11,0.3)', text: '⏳ รออนุมัติ' };
         };
 
-        const getTypeColor = (type) => {
-          if (!type) return 'var(--primary)';
-          if (type.startsWith('ลาป่วย') || type === 'sick') return 'var(--red)';
-          if (type.startsWith('ลากิจ') || type === 'personal') return 'var(--yellow)';
-          if (type.startsWith('ลาคลอด') || type === 'maternity') return 'var(--secondary)';
-          if (type.startsWith('ลาพักผ่อน') || type === 'vacation') return 'var(--cyan)';
-          return 'var(--primary)';
-        };
+        const getTypeColor = (type) => leaveTypeOf(type)?.color || 'var(--primary)';
 
         return (
           <div className="animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -2049,11 +2074,7 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
                   <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '4px', fontWeight: 600 }}>📋 ประเภทการลา</label>
                   <select value={historyFilterType} onChange={e => setHistoryFilterType(e.target.value)} style={{ width: '100%', padding: '7px 10px', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--bg-dark)', color: 'var(--text-main)', fontSize: '0.82rem' }}>
                     <option value="all">ทุกประเภท</option>
-                    <option value="ลาป่วย">ลาป่วย</option>
-                    <option value="ลากิจ">ลากิจ</option>
-                    <option value="ลาคลอด">ลาคลอด</option>
-                    <option value="ลาพักผ่อน">ลาพักผ่อน</option>
-                    <option value="ลาอุปสมบท">ลาอุปสมบท</option>
+                    {LEAVE_TYPES.map(type => <option key={type.name} value={type.name}>{type.name}</option>)}
                   </select>
                 </div>
                 {!isDirector && (
@@ -2242,16 +2263,13 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
               <span style={{ fontSize: '1.8rem', fontWeight: 800, color: 'var(--yellow)' }}>{stats.pending} รายการ</span>
               <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>รอ ผอ. ตรวจสอบใบสมัคร</span>
             </div>
-            <div className="glass-panel" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>📊 จำนวนวันลาพักผ่อนที่อนุมัติแล้ว</span>
-              <span style={{ fontSize: '1.8rem', fontWeight: 800, color: 'var(--primary)' }}>{stats.breakdown['ลาพักผ่อน']} วัน</span>
-              <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>จากโควตาประจำปี</span>
-            </div>
-            <div className="glass-panel" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>🌡️ ลาป่วยทั้งหมด</span>
-              <span style={{ fontSize: '1.8rem', fontWeight: 800, color: 'var(--red)' }}>{stats.breakdown['ลาป่วย']} วัน</span>
-              <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>นับสัญญารอบปีปัจจุบัน</span>
-            </div>
+            {LEAVE_TYPES.map(type => (
+              <div key={type.name} className="glass-panel" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>{type.name}ที่อนุมัติแล้ว</span>
+                <span style={{ fontSize: '1.8rem', fontWeight: 800, color: type.color }}>{stats.breakdown[type.name]} วัน</span>
+                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>ปีงบประมาณ {thisYear}</span>
+              </div>
+            ))}
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '20px', flexWrap: 'wrap' }}>
@@ -2262,17 +2280,13 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
                 {Object.entries(stats.breakdown).map(([type, days]) => {
                   const maxDays = 150; // Reference maximum for scale bar
                   const percent = Math.min(100, (days / maxDays) * 100);
-                  let barColor = 'var(--primary)';
-                  if (type === 'ลาป่วย') barColor = 'var(--red)';
-                  if (type === 'ลากิจ') barColor = 'var(--yellow)';
-                  if (type === 'ลาคลอด') barColor = 'var(--secondary)';
-                  if (type === 'ลาพักผ่อน') barColor = 'var(--cyan)';
+                  const barColor = leaveTypeOf(type).color;
 
                   return (
                     <div key={type}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', marginBottom: '4px' }}>
                         <span>{type}</span>
-                        <span style={{ fontWeight: 'bold' }}>{days} วันทำการ</span>
+                        <span style={{ fontWeight: 'bold' }}>{days} {leaveUnit(type)}</span>
                       </div>
                       <div style={{ height: '8px', background: 'rgba(255,255,255,0.05)', borderRadius: '4px', overflow: 'hidden' }}>
                         <div style={{ width: `${percent}%`, height: '100%', background: barColor, borderRadius: '4px', transition: 'width 0.5s ease' }}></div>
@@ -2713,7 +2727,8 @@ const LeaveOnlineSystem = ({ employeesData, setEmployeesData }) => {
         if (!target) return null;
         return (
           <SignatureModal
-            request={target}
+            document="ใบลา"
+            summary={`${target.employee_name} · ${target.leave_type} · ${target.days} ${leaveUnit(target.leave_type)}`}
             decision={signTarget.status}
             signerName={currentUser?.displayName}
             onCancel={() => setSignTarget(null)}

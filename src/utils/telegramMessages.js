@@ -1,4 +1,5 @@
 import { cleanLeaveReason } from './leaveReason.js';
+import { leaveUnit } from './leaveTypes.js';
 
 // Telegram notifications for the online leave system.
 //
@@ -27,7 +28,7 @@ export const buildNewLeaveRequestMessage = (req, { appUrl, formatDate }) => {
     `💼 <b>ตำแหน่ง:</b> ${e(req.position)}\n` +
     `📝 <b>ประเภท:</b> ${e(req.leave_type)}\n` +
     `📅 <b>วันที่ลา:</b> ${e(formatDate(req.start_date))} ถึง ${e(formatDate(req.end_date))}\n` +
-    `⏱️ <b>รวม:</b> ${e(req.days)} วันทำการ\n` +
+    `⏱️ <b>รวม:</b> ${e(req.days)} ${leaveUnit(req.leave_type)}\n` +
     `📌 <b>เหตุผล:</b> ${e(cleanLeaveReason(req.reason) || '-')}\n` +
     `📞 <b>เบอร์ติดต่อ:</b> ${e(req.phone || '-')}\n\n` +
     `👇 กดปุ่มด้านล่างเพื่อเปิดคำขอนี้และพิจารณาอนุมัติ`;

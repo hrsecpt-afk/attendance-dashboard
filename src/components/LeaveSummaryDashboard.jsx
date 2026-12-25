@@ -19,6 +19,9 @@ const FISCAL_MONTHS = [
 const LEAVE_TYPES = [
   { key: 'absent', label: 'ขาดงาน', unit: 'วัน', color: 'var(--red)', icon: '🚨', desc: 'ขาดราชการ / ไม่มาปฏิบัติงาน' },
   { key: 'sick', label: 'ลาป่วย', unit: 'วัน', color: 'var(--cyan)', icon: '🤒', desc: 'ลาป่วยตามใบรับรองแพทย์/ไม่มีใบ' },
+  { key: 'personal', label: 'ลากิจ', unit: 'วัน', color: 'var(--yellow)', icon: '📌', desc: 'ลากิจส่วนตัว' },
+  { key: 'maternity', label: 'ลาคลอด', unit: 'วัน', color: 'var(--secondary)', icon: '👶', desc: 'ลาคลอดบุตร' },
+  { key: 'ordination', label: 'ลาอุปสมบท', unit: 'วัน', color: 'var(--primary)', icon: '☸️', desc: 'ลาอุปสมบท' },
   { key: 'late', label: 'มาสาย', unit: 'ครั้ง', color: 'var(--yellow)', icon: '⏰', desc: 'ลงเวลาสายกว่ากำหนด' },
   { key: 'vacation', label: 'ลาพักผ่อน', unit: 'วัน', color: 'var(--primary)', icon: '🌴', desc: 'ลาพักผ่อนประจำปีคงเหลือ' },
   { key: 'outOfArea', label: 'ออกนอกสถานที่', unit: 'ครั้ง', color: 'var(--green)', icon: '🚗', desc: 'ขออนุญาตออกนอกสถานที่ปฏิบัติงาน' },
@@ -26,23 +29,8 @@ const LEAVE_TYPES = [
 ];
 
 const getLeaveValue = (leavesObj, type) => {
-  if (!leavesObj) return 0;
-  switch (type) {
-    case 'absent':
-      return leavesObj.absent || 0;
-    case 'sick':
-      return leavesObj.sick?.days || 0;
-    case 'late':
-      return leavesObj.late?.count || 0;
-    case 'vacation':
-      return leavesObj.vacation?.days || 0;
-    case 'outOfArea':
-      return leavesObj.outOfArea?.count || 0;
-    case 'work':
-      return leavesObj.work?.days || 0;
-    default:
-      return 0;
-  }
+  if (type === 'absent') return leavesObj?.absent || 0;
+  return leavesObj?.[type]?.[type === 'late' || type === 'outOfArea' ? 'count' : 'days'] || 0;
 };
 
 export default function LeaveSummaryDashboard({
@@ -62,26 +50,10 @@ export default function LeaveSummaryDashboard({
 
   // 1. Calculate overall sums for KPI cards
   const kpiStats = useMemo(() => {
-    const stats = {
-      absent: 0,
-      sick: 0,
-      late: 0,
-      vacation: 0,
-      outOfArea: 0,
-      work: 0
-    };
-
+    const stats = Object.fromEntries(LEAVE_TYPES.map(type => [type.key, 0]));
     employeesData.forEach(emp => {
       FISCAL_MONTHS.forEach(m => {
-        const leavesObj = emp.leaves[m.key];
-        if (leavesObj) {
-          stats.absent += leavesObj.absent || 0;
-          stats.sick += leavesObj.sick?.days || 0;
-          stats.late += leavesObj.late?.count || 0;
-          stats.vacation += leavesObj.vacation?.days || 0;
-          stats.outOfArea += leavesObj.outOfArea?.count || 0;
-          stats.work += leavesObj.work?.days || 0;
-        }
+        LEAVE_TYPES.forEach(type => { stats[type.key] += getLeaveValue(emp.leaves[m.key], type.key); });
       });
     });
 

@@ -67,6 +67,22 @@ const formatThaiDate = (rawDate) => {
 
 const CLOUD_READ_FAILED_MSG = "⚠️ ยังโหลดรายงานที่บันทึกไว้ของวันนี้จากระบบคลาวด์ไม่สำเร็จ จึงยังไม่แสดงข้อมูลสแกนและยังบันทึกไม่ได้ เพื่อไม่ให้ทับรายงานที่อาจบันทึกไว้แล้ว — กด \"ดึงข้อมูล Supabase\" เพื่อลองใหม่";
 
+// The rows of the daily report under the total, on screen and in the PDF alike.
+// `rare` ones appear only on days somebody has that status.
+const STATUS_ROWS = [
+  { key: 'late', label: 'สาย', color: 'var(--yellow)' },
+  { key: 'gov', label: 'ไปราชการ', color: 'var(--green)' },
+  { key: 'sick', label: 'ลาป่วย', color: 'var(--cyan)' },
+  { key: 'personal', label: 'ลากิจ', color: '#a855f7' },
+  { key: 'vacation', label: 'ลาพักผ่อน', color: 'var(--primary)' },
+  { key: 'maternity', label: 'ลาคลอด', color: 'var(--secondary)' },
+  { key: 'ordination', label: 'ลาอุปสมบท', color: 'var(--primary)', rare: true },
+  { key: 'absent', label: 'ขาดงาน', color: 'var(--red)' },
+];
+// Statuses without a check-in time
+const AWAY_STATUSES = STATUS_ROWS.map(row => row.key).filter(key => key !== 'late');
+const PERSONNEL_GROUPS = ['ข้าราชการครู', 'ครูพิเศษ', 'เจ้าหน้าที่', 'ลูกจ้างประจำ', 'ลูกจ้างชั่วคราว'];
+
 const NO_MARKS = { byActivity: [], confirmedAbsent: [] };
 
 const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved, activities, onActivitiesChange }) => {
@@ -737,92 +753,30 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved, activities
 
   // Calculate stats matrix
   const stats = useMemo(() => {
-    const categories = ['ข้าราชการครู', 'ครูพิเศษ', 'เจ้าหน้าที่', 'ลูกจ้างประจำ', 'ลูกจ้างชั่วคราว'];
-    
-    const initialGroup = () => ({
-      ข้าราชการครู: 0,
-      ครูพิเศษ: 0,
-      เจ้าหน้าที่: 0,
-      ลูกจ้างประจำ: 0,
-      ลูกจ้างชั่วคราว: 0,
-      all: 0
-    });
-    
-    const result = {
-      total: initialGroup(),
-      late: initialGroup(),
-      gov: initialGroup(),
-      sick: initialGroup(),
-      personal: initialGroup(),
-      vacation: initialGroup(),
-      maternity: initialGroup(),
-      absent: initialGroup(),
-      present: initialGroup()
-    };
-    
+    const emptyGroups = () => Object.fromEntries([...PERSONNEL_GROUPS, 'all'].map(group => [group, 0]));
+    const result = Object.fromEntries(['total', 'present', ...STATUS_ROWS.map(row => row.key)].map(key => [key, emptyGroups()]));
+
     employeesData.forEach(emp => {
       const cat = getPersonnelCategory(emp.position);
       const status = attendanceStatuses[emp.id] || 'present';
-      
-      result.total[cat]++;
-      result.total.all++;
-      
-      if (status === 'late') {
-        result.late[cat]++;
-        result.late.all++;
-      } else if (status === 'gov') {
-        result.gov[cat]++;
-        result.gov.all++;
-      } else if (status === 'sick') {
-        result.sick[cat]++;
-        result.sick.all++;
-      } else if (status === 'personal') {
-        result.personal[cat]++;
-        result.personal.all++;
-      } else if (status === 'vacation') {
-        result.vacation[cat]++;
-        result.vacation.all++;
-      } else if (status === 'maternity') {
-        result.maternity[cat]++;
-        result.maternity.all++;
-      } else if (status === 'absent') {
-        result.absent[cat]++;
-        result.absent.all++;
-      }
+      // Somebody who is late did come.
+      ['total', ...(result[status] && status !== 'present' ? [status] : []), ...(AWAY_STATUSES.includes(status) ? [] : ['present'])]
+        .forEach(key => {
+          result[key][cat]++;
+          result[key].all++;
+        });
     });
-
-    // Present = Total - Gov - Sick - Personal - Vacation - Maternity - Absent (Late counts as present)
-    categories.forEach(cat => {
-      result.present[cat] = result.total[cat] - (result.gov[cat] || 0) - (result.sick[cat] || 0) - (result.personal[cat] || 0) - (result.vacation[cat] || 0) - (result.maternity[cat] || 0) - (result.absent[cat] || 0);
-      result.present.all = result.total.all - (result.gov.all || 0) - (result.sick.all || 0) - (result.personal.all || 0) - (result.vacation.all || 0) - (result.maternity.all || 0) - (result.absent.all || 0);
-    });
-    
     return result;
   }, [employeesData, attendanceStatuses]);
 
   // Names lists for non-present employees
   const namesList = useMemo(() => {
-    const lists = {
-      late: [],
-      gov: [],
-      sick: [],
-      personal: [],
-      vacation: [],
-      maternity: [],
-      absent: []
-    };
-    employeesData.forEach(emp => {
-      const status = attendanceStatuses[emp.id] || 'present';
-      if (status === 'late') lists.late.push(emp.name);
-      else if (status === 'gov') lists.gov.push(emp.name);
-      else if (status === 'sick') lists.sick.push(emp.name);
-      else if (status === 'personal') lists.personal.push(emp.name);
-      else if (status === 'vacation') lists.vacation.push(emp.name);
-      else if (status === 'maternity') lists.maternity.push(emp.name);
-      else if (status === 'absent') lists.absent.push(emp.name);
-    });
+    const lists = Object.fromEntries(STATUS_ROWS.map(row => [row.key, []]));
+    employeesData.forEach(emp => lists[attendanceStatuses[emp.id]]?.push(emp.name));
     return lists;
   }, [employeesData, attendanceStatuses]);
+
+  const statusRows = STATUS_ROWS.filter(row => !row.rare || stats[row.key].all > 0);
 
   // Filter employees for checklist search
   const filteredEmployees = useMemo(() => {
@@ -961,60 +915,12 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved, activities
               <td>${displayVal(stats.total.ลูกจ้างชั่วคราว)}</td>
               <td class="bold">${displayVal(stats.total.all)}</td>
             </tr>
+            ${statusRows.map(({ key, label }, index) => `
             <tr>
-              <td class="text-left">2. สาย</td>
-              <td>${displayVal(stats.late.ข้าราชการครู)}</td>
-              <td>${displayVal(stats.late.ครูพิเศษ)}</td>
-              <td>${displayVal(stats.late.เจ้าหน้าที่)}</td>
-              <td>${displayVal(stats.late.ลูกจ้างประจำ)}</td>
-              <td>${displayVal(stats.late.ลูกจ้างชั่วคราว)}</td>
-              <td class="bold">${displayVal(stats.late.all)}</td>
-            </tr>
-            <tr>
-              <td class="text-left">3. ไปราชการ</td>
-              <td>${displayVal(stats.gov.ข้าราชการครู)}</td>
-              <td>${displayVal(stats.gov.ครูพิเศษ)}</td>
-              <td>${displayVal(stats.gov.เจ้าหน้าที่)}</td>
-              <td>${displayVal(stats.gov.ลูกจ้างประจำ)}</td>
-              <td>${displayVal(stats.gov.ลูกจ้างชั่วคราว)}</td>
-              <td class="bold">${displayVal(stats.gov.all)}</td>
-            </tr>
-            <tr>
-              <td class="text-left">4. ลาป่วย</td>
-              <td>${displayVal(stats.sick.ข้าราชการครู)}</td>
-              <td>${displayVal(stats.sick.ครูพิเศษ)}</td>
-              <td>${displayVal(stats.sick.เจ้าหน้าที่)}</td>
-              <td>${displayVal(stats.sick.ลูกจ้างประจำ)}</td>
-              <td>${displayVal(stats.sick.ลูกจ้างชั่วคราว)}</td>
-              <td class="bold">${displayVal(stats.sick.all)}</td>
-            </tr>
-            <tr>
-              <td class="text-left">5. ลาพักผ่อน</td>
-              <td>${displayVal(stats.vacation.ข้าราชการครู)}</td>
-              <td>${displayVal(stats.vacation.ครูพิเศษ)}</td>
-              <td>${displayVal(stats.vacation.เจ้าหน้าที่)}</td>
-              <td>${displayVal(stats.vacation.ลูกจ้างประจำ)}</td>
-              <td>${displayVal(stats.vacation.ลูกจ้างชั่วคราว)}</td>
-              <td class="bold">${displayVal(stats.vacation.all)}</td>
-            </tr>
-            <tr>
-              <td class="text-left">6. ลาคลอด</td>
-              <td>${displayVal(stats.maternity.ข้าราชการครู)}</td>
-              <td>${displayVal(stats.maternity.ครูพิเศษ)}</td>
-              <td>${displayVal(stats.maternity.เจ้าหน้าที่)}</td>
-              <td>${displayVal(stats.maternity.ลูกจ้างประจำ)}</td>
-              <td>${displayVal(stats.maternity.ลูกจ้างชั่วคราว)}</td>
-              <td class="bold">${displayVal(stats.maternity.all)}</td>
-            </tr>
-            <tr>
-              <td class="text-left">7. ขาดงาน</td>
-              <td>${displayVal(stats.absent.ข้าราชการครู)}</td>
-              <td>${displayVal(stats.absent.ครูพิเศษ)}</td>
-              <td>${displayVal(stats.absent.เจ้าหน้าที่)}</td>
-              <td>${displayVal(stats.absent.ลูกจ้างประจำ)}</td>
-              <td>${displayVal(stats.absent.ลูกจ้างชั่วคราว)}</td>
-              <td class="bold">${displayVal(stats.absent.all)}</td>
-            </tr>
+              <td class="text-left">${index + 2}. ${label}</td>
+              ${PERSONNEL_GROUPS.map(group => `<td>${displayVal(stats[key][group])}</td>`).join('')}
+              <td class="bold">${displayVal(stats[key].all)}</td>
+            </tr>`).join('')}
             <tr class="bold">
               <td class="text-left">มาปฏิบัติราชการทั้งสิ้น</td>
               <td>${displayVal(stats.present.ข้าราชการครู)}</td>
@@ -1030,45 +936,16 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved, activities
         <div class="sub-section-title">รายชื่อผู้ไม่มาปฏิบัติราชการ</div>
 
         <table class="names-table" style="border: 0; margin-bottom: 8px;">
+          ${statusRows.map(({ key, label }, index) => `
           <tr style="border: none;">
-            <td style="border: none; padding: 2px 4px; vertical-align: top;"><span class="bold">1. สาย</span></td>
-            <td style="border: none; padding: 2px 4px; vertical-align: top; width: 85%;">
-              ${namesList.late.length > 0 ? namesList.late.map((name, i) => `${i+1}.${name}`).join(' &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; ') : '-'}
+            <td style="border: none; padding: 1px 4px; vertical-align: top; white-space: nowrap;"><span class="bold">${index + 1}. ${label}</span></td>
+            <td style="border: none; padding: 1px 4px; vertical-align: top; width: 85%;">
+              ${namesList[key].map((name, i) => `${i + 1}.${name}`).join(' &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; ') || '-'}
             </td>
-          </tr>
-          <tr style="border: none;">
-            <td style="border: none; padding: 2px 4px; vertical-align: top;"><span class="bold">2. ไปราชการ</span></td>
-            <td style="border: none; padding: 2px 4px; vertical-align: top;">
-              ${namesList.gov.length > 0 ? namesList.gov.map((name, i) => `${i+1}.${name}`).join(' &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; ') : '-'}
-            </td>
-          </tr>
-          <tr style="border: none;">
-            <td style="border: none; padding: 2px 4px; vertical-align: top;"><span class="bold">3. ลาป่วย</span></td>
-            <td style="border: none; padding: 2px 4px; vertical-align: top;">
-              ${namesList.sick.length > 0 ? namesList.sick.map((name, i) => `${i+1}.${name}`).join(' &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; ') : '-'}
-            </td>
-          </tr>
-          <tr style="border: none;">
-            <td style="border: none; padding: 2px 4px; vertical-align: top;"><span class="bold">4. ลาพักผ่อน</span></td>
-            <td style="border: none; padding: 2px 4px; vertical-align: top;">
-              ${namesList.vacation.length > 0 ? namesList.vacation.map((name, i) => `${i+1}.${name}`).join(' &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; ') : '-'}
-            </td>
-          </tr>
-          <tr style="border: none;">
-            <td style="border: none; padding: 2px 4px; vertical-align: top;"><span class="bold">5. ลาคลอด</span></td>
-            <td style="border: none; padding: 2px 4px; vertical-align: top;">
-              ${namesList.maternity.length > 0 ? namesList.maternity.map((name, i) => `${i+1}.${name}`).join(' &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; ') : '-'}
-            </td>
-          </tr>
-          <tr style="border: none;">
-            <td style="border: none; padding: 2px 4px; vertical-align: top;"><span class="bold">6. ขาดงาน</span></td>
-            <td style="border: none; padding: 2px 4px; vertical-align: top;">
-              ${namesList.absent.length > 0 ? namesList.absent.map((name, i) => `${i+1}.${name}`).join(' &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; ') : '-'}
-            </td>
-          </tr>
+          </tr>`).join('')}
         </table>
         
-        <table class="signature-table" style="width: 100%; border-collapse: collapse; margin-top: 8px;">
+        <table class="signature-table" style="width: 100%; border-collapse: collapse; margin-top: 8px; break-inside: avoid; page-break-inside: avoid;">
           <tr style="border: none;">
             <td style="width: 50%; text-align: center; padding: 2px 4px; border: none; font-size: 12pt;">
               <div class="sig-line" style="margin-bottom: 4px;">ลงชื่อ ............................................................</div>
@@ -1104,17 +981,7 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved, activities
     const mgmtList = employeesData.slice(0, 6);
     const othersList = employeesData.slice(6);
 
-    const getStatusLabel = (status) => {
-      if (status === 'present') return 'มาปกติ';
-      if (status === 'late') return 'สาย';
-      if (status === 'gov') return 'ไปราชการ';
-      if (status === 'sick') return 'ลาป่วย';
-      if (status === 'personal') return 'ลากิจ';
-      if (status === 'vacation') return 'ลาพักผ่อน';
-      if (status === 'maternity') return 'ลาคลอด';
-      if (status === 'absent') return 'ขาดงาน';
-      return 'มาปกติ';
-    };
+    const getStatusLabel = (status) => STATUS_ROWS.find(row => row.key === status)?.label || 'มาปกติ';
 
     const getSplitRowsHtml = (list) => {
       const leftSide = [];
@@ -1526,69 +1393,13 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved, activities
                 <td style={{ textAlign: 'center' }}>{stats.total.ลูกจ้างชั่วคราว || '-'}</td>
                 <td style={{ textAlign: 'center', fontWeight: 'bold', color: 'var(--text-main)' }}>{stats.total.all || '-'}</td>
               </tr>
-              <tr style={{ color: 'var(--yellow)' }}>
-                <td style={{ fontWeight: '600' }}>2. สาย</td>
-                <td style={{ textAlign: 'center' }}>{stats.late.ข้าราชการครู || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.late.ครูพิเศษ || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.late.เจ้าหน้าที่ || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.late.ลูกจ้างประจำ || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.late.ลูกจ้างชั่วคราว || '-'}</td>
-                <td style={{ textAlign: 'center', fontWeight: 'bold' }}>{stats.late.all || '-'}</td>
-              </tr>
-              <tr style={{ color: 'var(--green)' }}>
-                <td style={{ fontWeight: '600' }}>3. ไปราชการ</td>
-                <td style={{ textAlign: 'center' }}>{stats.gov.ข้าราชการครู || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.gov.ครูพิเศษ || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.gov.เจ้าหน้าที่ || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.gov.ลูกจ้างประจำ || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.gov.ลูกจ้างชั่วคราว || '-'}</td>
-                <td style={{ textAlign: 'center', fontWeight: 'bold' }}>{stats.gov.all || '-'}</td>
-              </tr>
-              <tr style={{ color: 'var(--cyan)' }}>
-                <td style={{ fontWeight: '600' }}>4. ลาป่วย</td>
-                <td style={{ textAlign: 'center' }}>{stats.sick.ข้าราชการครู || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.sick.ครูพิเศษ || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.sick.เจ้าหน้าที่ || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.sick.ลูกจ้างประจำ || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.sick.ลูกจ้างชั่วคราว || '-'}</td>
-                <td style={{ textAlign: 'center', fontWeight: 'bold' }}>{stats.sick.all || '-'}</td>
-              </tr>
-              <tr style={{ color: '#a855f7' }}>
-                <td style={{ fontWeight: '600' }}>5. ลากิจ</td>
-                <td style={{ textAlign: 'center' }}>{stats.personal.ข้าราชการครู || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.personal.ครูพิเศษ || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.personal.เจ้าหน้าที่ || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.personal.ลูกจ้างประจำ || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.personal.ลูกจ้างชั่วคราว || '-'}</td>
-                <td style={{ textAlign: 'center', fontWeight: 'bold' }}>{stats.personal.all || '-'}</td>
-              </tr>
-              <tr style={{ color: 'var(--cyan)' }}>
-                <td style={{ fontWeight: '600' }}>6. ลาพักผ่อน</td>
-                <td style={{ textAlign: 'center' }}>{stats.vacation.ข้าราชการครู || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.vacation.ครูพิเศษ || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.vacation.เจ้าหน้าที่ || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.vacation.ลูกจ้างประจำ || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.vacation.ลูกจ้างชั่วคราว || '-'}</td>
-                <td style={{ textAlign: 'center', fontWeight: 'bold' }}>{stats.vacation.all || '-'}</td>
-              </tr>
-              <tr style={{ color: 'var(--secondary)' }}>
-                <td style={{ fontWeight: '600' }}>7. ลาคลอด</td>
-                <td style={{ textAlign: 'center' }}>{stats.maternity.ข้าราชการครู || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.maternity.ครูพิเศษ || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.maternity.เจ้าหน้าที่ || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.maternity.ลูกจ้างประจำ || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.maternity.ลูกจ้างชั่วคราว || '-'}</td>
-                <td style={{ textAlign: 'center', fontWeight: 'bold' }}>{stats.maternity.all || '-'}</td>
-              </tr>
-              <tr style={{ color: 'var(--red)' }}>
-                <td style={{ fontWeight: '600' }}>8. ขาดงาน</td>
-                <td style={{ textAlign: 'center' }}>{stats.absent.ข้าราชการครู || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.absent.ครูพิเศษ || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.absent.เจ้าหน้าที่ || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.absent.ลูกจ้างประจำ || '-'}</td>
-                <td style={{ textAlign: 'center' }}>{stats.absent.ลูกจ้างชั่วคราว || '-'}</td>
-                <td style={{ textAlign: 'center', fontWeight: 'bold' }}>{stats.absent.all || '-'}</td>
-              </tr>
+              {statusRows.map(({ key, label, color }, index) => (
+                <tr key={key} style={{ color }}>
+                  <td style={{ fontWeight: '600' }}>{index + 2}. {label}</td>
+                  {PERSONNEL_GROUPS.map(group => <td key={group} style={{ textAlign: 'center' }}>{stats[key][group] || '-'}</td>)}
+                  <td style={{ textAlign: 'center', fontWeight: 'bold' }}>{stats[key].all || '-'}</td>
+                </tr>
+              ))}
               <tr style={{ fontWeight: 'bold', background: 'rgba(255,255,255,0.01)', borderTop: '2px solid var(--border-color)' }}>
                 <td>มาปฏิบัติราชการทั้งสิ้น</td>
                 <td style={{ textAlign: 'center', color: 'var(--green)' }}>{stats.present.ข้าราชการครู}</td>
@@ -1607,55 +1418,14 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved, activities
           <div style={{ fontWeight: 700, borderBottom: '1px solid var(--border-color)', paddingBottom: '6px', marginBottom: '4px' }}>
             📋 บัญชีรายชื่อผู้ไม่มาปฏิบัติราชการประจำวัน
           </div>
-          <div>
-            <span style={{ fontWeight: 'bold', color: 'var(--yellow)', marginRight: '10px' }}>1. สาย:</span>
-            {namesList.late.length > 0 
-              ? namesList.late.map((n, i) => <span key={i} style={{ marginRight: '12px' }}>{i + 1}.{n}</span>)
-              : <span style={{ color: 'var(--text-muted)' }}>- ไม่มีพนักงานมาสาย -</span>
-            }
-          </div>
-          <div>
-            <span style={{ fontWeight: 'bold', color: 'var(--green)', marginRight: '10px' }}>2. ไปราชการ:</span>
-            {namesList.gov.length > 0 
-              ? namesList.gov.map((n, i) => <span key={i} style={{ marginRight: '12px' }}>{i + 1}.{n}</span>)
-              : <span style={{ color: 'var(--text-muted)' }}>- ไม่มีพนักงานไปราชการ -</span>
-            }
-          </div>
-          <div>
-            <span style={{ fontWeight: 'bold', color: 'var(--cyan)', marginRight: '10px' }}>3. ลาป่วย:</span>
-            {namesList.sick.length > 0 
-              ? namesList.sick.map((n, i) => <span key={i} style={{ marginRight: '12px' }}>{i + 1}.{n}</span>)
-              : <span style={{ color: 'var(--text-muted)' }}>- ไม่มีพนักงานลาป่วย -</span>
-            }
-          </div>
-          <div>
-            <span style={{ fontWeight: 'bold', color: '#a855f7', marginRight: '10px' }}>4. ลากิจ:</span>
-            {namesList.personal.length > 0
-              ? namesList.personal.map((n, i) => <span key={i} style={{ marginRight: '12px' }}>{i + 1}.{n}</span>)
-              : <span style={{ color: 'var(--text-muted)' }}>- ไม่มีพนักงานลากิจ -</span>
-            }
-          </div>
-          <div>
-            <span style={{ fontWeight: 'bold', color: 'var(--cyan)', marginRight: '10px' }}>5. ลาพักผ่อน:</span>
-            {namesList.vacation.length > 0
-              ? namesList.vacation.map((n, i) => <span key={i} style={{ marginRight: '12px' }}>{i + 1}.{n}</span>)
-              : <span style={{ color: 'var(--text-muted)' }}>- ไม่มีพนักงานลาพักผ่อน -</span>
-            }
-          </div>
-          <div>
-            <span style={{ fontWeight: 'bold', color: 'var(--secondary)', marginRight: '10px' }}>6. ลาคลอด:</span>
-            {namesList.maternity.length > 0
-              ? namesList.maternity.map((n, i) => <span key={i} style={{ marginRight: '12px' }}>{i + 1}.{n}</span>)
-              : <span style={{ color: 'var(--text-muted)' }}>- ไม่มีพนักงานลาคลอด -</span>
-            }
-          </div>
-          <div>
-            <span style={{ fontWeight: 'bold', color: 'var(--red)', marginRight: '10px' }}>7. ขาดงาน:</span>
-            {namesList.absent.length > 0
-              ? namesList.absent.map((n, i) => <span key={i} style={{ marginRight: '12px' }}>{i + 1}.{n}</span>)
-              : <span style={{ color: 'var(--text-muted)' }}>- ไม่มีพนักงานขาดงาน -</span>
-            }
-          </div>
+          {statusRows.map(({ key, label, color }, index) => (
+            <div key={key}>
+              <span style={{ fontWeight: 'bold', color, marginRight: '10px' }}>{index + 1}. {label}:</span>
+              {namesList[key].length > 0
+                ? namesList[key].map((n, i) => <span key={n} style={{ marginRight: '12px' }}>{i + 1}.{n}</span>)
+                : <span style={{ color: 'var(--text-muted)' }}>- ไม่มี -</span>}
+            </div>
+          ))}
         </div>
       </div>
 
@@ -1714,13 +1484,13 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved, activities
                         type="text"
                         value={currentCheckIn}
                         onChange={(e) => handleTimeChange(emp.id, e.target.value)}
-                        disabled={['gov', 'sick', 'personal', 'vacation', 'maternity', 'absent'].includes(currentStatus)}
+                        disabled={AWAY_STATUSES.includes(currentStatus)}
                         style={{
                           width: '82px',
                           padding: '6px',
                           textAlign: 'center',
-                          background: ['gov', 'sick', 'personal', 'vacation', 'maternity', 'absent'].includes(currentStatus) ? 'transparent' : 'rgba(255,255,255,0.05)',
-                          border: ['gov', 'sick', 'personal', 'vacation', 'maternity', 'absent'].includes(currentStatus) ? 'none' : '1px solid var(--border-color)',
+                          background: AWAY_STATUSES.includes(currentStatus) ? 'transparent' : 'rgba(255,255,255,0.05)',
+                          border: AWAY_STATUSES.includes(currentStatus) ? 'none' : '1px solid var(--border-color)',
                           borderRadius: '6px',
                           color: currentStatus === 'late' ? 'var(--yellow)' : currentStatus === 'absent' ? 'var(--red)' : 'var(--text-main)',
                           fontSize: '0.8rem',
@@ -1858,6 +1628,16 @@ const DailyReportGenerator = ({ employeesData, onDailyOverridesSaved, activities
                         >
                           🤱 ลาคลอด
                         </button>
+
+                        {/* Set by an approved request; shown so that it can be seen */}
+                        {currentStatus === 'ordination' && (
+                          <button
+                            onClick={() => handleStatusChange(emp.id, 'ordination')}
+                            style={{ padding: '6px 10px', background: 'rgba(159, 122, 234, 0.15)', border: '1px solid var(--primary)', color: 'var(--primary)', borderRadius: '8px', cursor: 'pointer', fontSize: '0.75rem', fontWeight: 600 }}
+                          >
+                            ☸️ ลาอุปสมบท
+                          </button>
+                        )}
 
                         {/* Status button absent */}
                         <button

@@ -22,7 +22,8 @@ test('leave types, Thai with a half-day note or the older English keys', () => {
   assert.equal(leaveTypeToStatus('ลาป่วย (ครึ่งวันบ่าย)'), 'sick');
   assert.equal(leaveTypeToStatus('sick'), 'sick');
   assert.equal(leaveTypeToStatus('ลากิจ'), 'personal');
-  assert.equal(leaveTypeToStatus('ลาอุปสมบท'), null);
+  assert.equal(leaveTypeToStatus('ลาอุปสมบท'), 'ordination');
+  assert.equal(leaveTypeToStatus('ลาไปต่างประเทศ'), null);
 });
 
 test('leave is found by name when its id belongs to another system, and only for its days', () => {

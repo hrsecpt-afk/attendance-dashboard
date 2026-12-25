@@ -2,6 +2,7 @@
 // face scans and the approved leave requests. Pure; shared by the daily report
 // and the absence report so both follow the same rules.
 import { cleanNameForMatch } from './nameMatch.js';
+import { leaveTypeOf } from './leaveTypes.js';
 import { participantsOn, statusesWithoutActivities } from './activityDays.js';
 
 const editDistance = (a, b) => {
@@ -88,19 +89,8 @@ export const statusesFromScans = (employees, rows, match = createEmployeeMatcher
   return { statuses, times };
 };
 
-const LEAVE_STATUS = [
-  ['ลาป่วย', 'sick'], ['sick', 'sick'],
-  ['ลากิจ', 'personal'], ['personal', 'personal'],
-  ['ลาคลอด', 'maternity'], ['maternity', 'maternity'],
-  ['ลาพักผ่อน', 'vacation'], ['vacation', 'vacation'],
-  // ลาอุปสมบท has no status in the daily report, so it is left alone.
-];
-
-export const leaveTypeToStatus = (leaveType) => {
-  const type = String(leaveType || '').trim();
-  const found = LEAVE_STATUS.find(([prefix]) => type.startsWith(prefix));
-  return found ? found[1] : null;
-};
+// The daily report status of a leave type, or null for one it does not know.
+export const leaveTypeToStatus = (leaveType) => leaveTypeOf(leaveType)?.field ?? null;
 
 // Leave covering `date`, as Map(employee id → { status, approved, leaveType }).
 // An approved request wins over a pending one for the same person.
